@@ -115,7 +115,7 @@ fun PortfolioScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("Total Virtual Value", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
+                        Text("Total Virtual Value (USD)", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
                         Text(
                             text = Formatters.formatCurrency(metrics.totalValue),
                             style = monoStyle(28f, FontWeight.Bold, -0.6f),
@@ -137,7 +137,7 @@ fun PortfolioScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PortfolioStatBox("Virtual Cash", Formatters.formatCurrency(metrics.cashBalance), TextPrimary, Modifier.weight(1f))
+                    PortfolioStatBox("Virtual Cash (USD)", Formatters.formatCurrency(metrics.cashBalance), TextPrimary, Modifier.weight(1f))
                     PortfolioStatBox("Invested Value", Formatters.formatCurrency(metrics.investedValue), TextPrimary, Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -341,7 +341,7 @@ fun PortfolioScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (quotes[pos.symbol] != null) "Market: ${Formatters.formatPrice(livePrice)}" else "Quote loading",
+                                    text = if (quotes[pos.symbol] != null) "Market: ${Formatters.formatPrice(livePrice)}" else "Offline / quote unavailable (avg cost used)",
                                     style = monoStyle(11.5f),
                                     color = TextMuted
                                 )
@@ -400,7 +400,7 @@ fun PortfolioScreen(
                                     color = TextSecondary
                                 )
                                 Text(
-                                    Formatters.formatDateTime(order.createdAt?.toDate()),
+                                    Formatters.formatDateTime(order.createdAtMillis),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextMuted
                                 )
@@ -447,7 +447,7 @@ fun PortfolioScreen(
                                     color = TextSecondary
                                 )
                                 Text(
-                                    "${Formatters.formatDateTime(tx.createdAt?.toDate())} • ${tx.provider}",
+                                    "${Formatters.formatDateTime(tx.createdAtMillis)} • ${tx.provider}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextMuted
                                 )

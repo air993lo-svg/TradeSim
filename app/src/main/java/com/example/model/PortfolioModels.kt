@@ -1,11 +1,5 @@
 package com.example.model
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
-
 enum class OrderSide {
     BUY, SELL;
 
@@ -57,45 +51,41 @@ enum class AlertStatus(val label: String) {
     }
 }
 
-@Keep
-@IgnoreExtraProperties
 data class UserProfile(
-    @DocumentId val id: String = "",
-    val userId: String = "",
+    val id: String = LOCAL_USER_ID,
+    val userId: String = LOCAL_USER_ID,
     val email: String = "",
-    val displayName: String = "",
+    val displayName: String = DEFAULT_DISPLAY_NAME,
     val cashBalance: Double = INITIAL_VIRTUAL_BALANCE,
     val initialBalance: Double = INITIAL_VIRTUAL_BALANCE,
     val totalRealizedPnL: Double = 0.0,
     val totalFeesPaid: Double = 0.0,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L
 ) {
     companion object {
-        const val INITIAL_VIRTUAL_BALANCE = 100_000.0
+        const val LOCAL_USER_ID = "local_trader"
+        const val DEFAULT_DISPLAY_NAME = "Paper Trader"
+        const val INITIAL_VIRTUAL_BALANCE = 3_000.0
     }
 }
 
-@Keep
-@IgnoreExtraProperties
 data class Position(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val symbol: String = "",
     val name: String = "",
     val category: String = AssetCategory.STOCK.name,
     val quantity: Double = 0.0,
     val averageCost: Double = 0.0,
     val totalCostBasis: Double = 0.0,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L
 ) {
     fun assetCategory(): AssetCategory = AssetCategory.fromRaw(category)
 }
 
-@Keep
-@IgnoreExtraProperties
 data class TradeOrder(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val symbol: String = "",
     val name: String = "",
     val category: String = AssetCategory.STOCK.name,
@@ -109,9 +99,9 @@ data class TradeOrder(
     val status: String = OrderStatus.PENDING.name,
     val provider: String = "",
     val dataStatus: String = DataStatus.DELAYED.name,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null,
-    val filledAt: Timestamp? = null
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L,
+    val filledAtMillis: Long? = null
 ) {
     fun orderSide(): OrderSide = OrderSide.fromRaw(side)
     fun orderKind(): OrderType = OrderType.fromRaw(orderType)
@@ -120,10 +110,8 @@ data class TradeOrder(
     fun quoteStatus(): DataStatus = DataStatus.fromRaw(dataStatus)
 }
 
-@Keep
-@IgnoreExtraProperties
 data class TransactionRecord(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val orderId: String = "",
     val symbol: String = "",
     val name: String = "",
@@ -137,63 +125,55 @@ data class TransactionRecord(
     val netAmount: Double = 0.0,
     val realizedPnL: Double = 0.0,
     val provider: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val createdAtMillis: Long = 0L
 ) {
     fun orderSide(): OrderSide = OrderSide.fromRaw(side)
     fun orderKind(): OrderType = OrderType.fromRaw(orderType)
     fun assetCategory(): AssetCategory = AssetCategory.fromRaw(category)
 }
 
-@Keep
-@IgnoreExtraProperties
 data class WatchlistItem(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val symbol: String = "",
     val name: String = "",
     val category: String = AssetCategory.STOCK.name,
     val exchange: String = "NASDAQ",
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val createdAtMillis: Long = 0L
 ) {
     fun assetCategory(): AssetCategory = AssetCategory.fromRaw(category)
 }
 
-@Keep
-@IgnoreExtraProperties
 data class CustomWatchlist(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val name: String = "",
     val symbols: List<String> = emptyList(),
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L
 )
 
-@Keep
-@IgnoreExtraProperties
 data class PriceAlert(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val symbol: String = "",
     val name: String = "",
     val targetPrice: Double = 0.0,
     val condition: String = AlertCondition.ABOVE.name,
     val status: String = AlertStatus.ACTIVE.name,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null,
-    val triggeredAt: Timestamp? = null
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L,
+    val triggeredAtMillis: Long? = null
 ) {
     fun alertCondition(): AlertCondition = AlertCondition.fromRaw(condition)
     fun alertStatus(): AlertStatus = AlertStatus.fromRaw(status)
 }
 
-@Keep
-@IgnoreExtraProperties
 data class PortfolioSnapshot(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val totalValue: Double = UserProfile.INITIAL_VIRTUAL_BALANCE,
     val cashBalance: Double = UserProfile.INITIAL_VIRTUAL_BALANCE,
     val investedValue: Double = 0.0,
     val unrealizedPnL: Double = 0.0,
     val realizedPnL: Double = 0.0,
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val createdAtMillis: Long = 0L
 )
 
 data class PortfolioMetrics(

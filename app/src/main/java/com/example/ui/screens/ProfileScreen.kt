@@ -22,9 +22,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -33,7 +33,7 @@ import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.ListAlt
 import androidx.compose.material.icons.outlined.RestartAlt
-import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -82,7 +82,6 @@ import com.example.util.Formatters
 @Composable
 fun ProfileScreen(
     displayName: String,
-    email: String,
     metrics: PortfolioMetrics,
     totalTrades: Int,
     directoryInfo: DirectorySyncInfo,
@@ -92,22 +91,57 @@ fun ProfileScreen(
     notificationsEnabled: Boolean,
     providers: List<Pair<String, String>>,
     isResetting: Boolean,
+    onUpdateDisplayName: (String) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
     onSyncDirectory: () -> Unit,
     onCreateCustomWatchlist: (String) -> Unit,
     onDeleteCustomWatchlist: (String) -> Unit,
     onToggleAlertActive: (PriceAlert) -> Unit,
     onDeleteAlert: (String) -> Unit,
-    onResetAccount: () -> Unit,
-    onSignOut: () -> Unit
+    onResetAccount: () -> Unit
 ) {
     var showResetDialog by remember { mutableStateOf(false) }
+    var showEditNameDialog by remember { mutableStateOf(false) }
     var newWatchlistName by remember { mutableStateOf("") }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         onToggleNotifications(granted)
+    }
+
+    if (showEditNameDialog) {
+        var nameInput by remember { mutableStateOf(displayName) }
+        AlertDialog(
+            onDismissRequest = { showEditNameDialog = false },
+            containerColor = SlateElevated,
+            title = { Text("Edit Local Trader Name", color = TextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it.take(80) },
+                    label = { Text("Display Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateDisplayName(nameInput)
+                        showEditNameDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BullEmerald, contentColor = ObsidianCanvas)
+                ) {
+                    Text("Save", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditNameDialog = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
     }
 
     if (showResetDialog) {
@@ -117,7 +151,7 @@ fun ProfileScreen(
             title = { Text("Reset Paper Portfolio?", color = TextPrimary) },
             text = {
                 Text(
-                    "This clears all virtual positions, orders, trade history, and snapshots, resetting buying power back to $100,000.00. Your Firebase account, watchlists, and price alerts are preserved.",
+                    "This clears all virtual positions, orders, trade history, and snapshots, resetting buying power back to $3,000.00 USD. Your local profile name, watchlists, and price alerts are preserved.",
                     color = TextSecondary
                 )
             },
@@ -129,7 +163,7 @@ fun ProfileScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = BearRed)
                 ) {
-                    Text("Reset to $100K")
+                    Text("Reset to $3,000")
                 }
             },
             dismissButton = {
@@ -191,15 +225,21 @@ fun ProfileScreen(
                         color = TextPrimary
                     )
                     Text(
-                        text = email.ifBlank { "Google Account" },
+                        text = "Local Offline-Ready Portfolio",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Icons.Outlined.VerifiedUser, contentDescription = null, tint = BullEmerald, modifier = Modifier.size(14.dp))
-                        Text("Verified via Google Sign-In", style = MaterialTheme.typography.labelSmall, color = BullEmerald)
+                        Icon(Icons.Outlined.Storage, contentDescription = null, tint = BullEmerald, modifier = Modifier.size(14.dp))
+                        Text("Stored privately via Room & DataStore", style = MaterialTheme.typography.labelSmall, color = BullEmerald)
                     }
+                }
+                IconButton(
+                    onClick = { showEditNameDialog = true },
+                    modifier = Modifier.testTag("profile_edit_name_button")
+                ) {
+                    Icon(Icons.Filled.Edit, contentDescription = "Edit trader name", tint = TextSecondary)
                 }
             }
         }
@@ -216,8 +256,9 @@ fun ProfileScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Simulator Performance", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                ProfileStatRow("Total Equity", Formatters.formatCurrency(metrics.totalValue))
-                ProfileStatRow("Available Cash", Formatters.formatCurrency(metrics.cashBalance))
+                ProfileStatRow("Total Equity (USD)", Formatters.formatCurrency(metrics.totalValue))
+                ProfileStatRow("Available Cash (USD)", Formatters.formatCurrency(metrics.cashBalance))
+                ProfileStatRow("Starting Balance", "$3,000.00 USD")
                 ProfileStatRow("Executed Trades", "$totalTrades")
                 ProfileStatRow("Realized P&L", Formatters.formatSignedCurrency(metrics.realizedPnL))
                 ProfileStatRow("Simulated Fees Paid", Formatters.formatCurrency(metrics.totalFeesPaid))
@@ -455,7 +496,7 @@ fun ProfileScreen(
             }
         }
 
-        // Honest Firebase / Backend Status Card
+        // Local Storage & Paper Trading Notice
         item {
             Row(
                 modifier = Modifier
@@ -469,14 +510,14 @@ fun ProfileScreen(
                 Icon(Icons.Outlined.Info, contentDescription = null, tint = WarningAmber, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Paper Trading & Firebase Notes", style = MaterialTheme.typography.titleSmall, color = WarningAmber)
+                    Text("Local Storage & Paper Trading Notice", style = MaterialTheme.typography.titleSmall, color = WarningAmber)
                     Text(
-                        "All balances and fills are 100% virtual. Existing Google Sign-In accounts remain preserved on Firebase project gen-lang-client-0472250511.",
+                        "All balances, orders, and fills are 100% virtual and stored locally on this device using Room Database and DataStore.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
                     Text(
-                        "Optional future upgrades (Email/Password auth, account linking, Cloud Functions order validation) require manual activation in Firebase Console outside this build sandbox.",
+                        "Previously saved portfolio data and history remain viewable offline. Market quotes are delayed public feeds and are never fabricated when unavailable.",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextMuted
                     )
@@ -498,27 +539,10 @@ fun ProfileScreen(
                 Icon(Icons.Outlined.RestartAlt, contentDescription = null, tint = WarningAmber)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (isResetting) "Resetting Portfolio…" else "Reset Virtual Balance to $100,000",
+                    text = if (isResetting) "Resetting Portfolio…" else "Reset Virtual Balance to $3,000.00 USD",
                     color = WarningAmber,
                     fontWeight = FontWeight.SemiBold
                 )
-            }
-        }
-
-        // Sign Out
-        item {
-            Button(
-                onClick = onSignOut,
-                colors = ButtonDefaults.buttonColors(containerColor = SlateElevated, contentColor = BearRed),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .testTag("profile_sign_out_button")
-            ) {
-                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = BearRed)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Sign Out", fontWeight = FontWeight.SemiBold)
             }
         }
 

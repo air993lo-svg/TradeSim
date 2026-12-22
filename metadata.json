@@ -1,6 +1,6 @@
 {
   "name": "TradeSim",
-  "description": "Paper trading simulator with live market data, interactive charts, fractional shares, watchlists, and a virtual $100,000 portfolio.",
+  "description": "Offline-ready Nasdaq paper trading simulator with local Room & DataStore storage, delayed market quotes, interactive charts, fractional shares, watchlists, and a virtual $3,000 USD portfolio.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

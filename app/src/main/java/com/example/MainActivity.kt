@@ -15,15 +15,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.automirrored.outlined.ShowChart
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -37,32 +37,25 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.auth.attemptAutoSignIn
-import com.example.auth.performSignOut
 import com.example.data.MarketDataRepository
 import com.example.data.TradingRepository
+import com.example.data.local.TradeSimDatabase
+import com.example.data.local.UserPreferencesDataStore
 import com.example.model.OrderStatus
+import com.example.model.UserProfile
 import com.example.ui.screens.AssetDetailScreen
-import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MarketsScreen
 import com.example.ui.screens.PortfolioScreen
@@ -77,10 +70,6 @@ import com.example.ui.theme.TradeSimTheme
 import com.example.viewmodel.AppTab
 import com.example.viewmodel.DataUiState
 import com.example.viewmodel.TradeSimViewModel
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -96,69 +85,24 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun AppContent() {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    val viewModel: TradeSimViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val database = TradeSimDatabase.getInstance(app)
+                val prefs = UserPreferencesDataStore(app)
+                TradeSimViewModel(
+                    tradingRepo = TradingRepository(database),
+                    marketRepo = MarketDataRepository(app),
+                    preferencesDataStore = prefs,
+                    currentUserId = UserProfile.LOCAL_USER_ID,
+                    appContext = app
+                )
+            }
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
-    }
+    )
 
-    LaunchedEffect(Unit) {
-        if (Firebase.auth.currentUser == null) {
-            attemptAutoSignIn(
-                context = context,
-                credentialManager = credentialManager,
-                onAuthSuccess = { currentUser = Firebase.auth.currentUser },
-                onUnauthenticated = { /* Stay on AuthScreen with visible button */ },
-                scope = scope
-            )
-        }
-    }
-
-    val user = currentUser
-    if (user == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
-    } else {
-        key(user.uid) {
-            val viewModel: TradeSimViewModel = viewModel(
-                key = user.uid,
-                factory = viewModelFactory {
-                    initializer {
-                        val app = checkNotNull(this[APPLICATION_KEY])
-                        val dbId = app.getString(R.string.firestore_database_id)
-                        val db = FirebaseFirestore.getInstance(dbId)
-                        TradeSimViewModel(
-                            tradingRepo = TradingRepository(db),
-                            marketRepo = MarketDataRepository(app),
-                            currentUserId = user.uid,
-                            userEmail = user.email.orEmpty(),
-                            userDisplayName = user.displayName.orEmpty(),
-                            appContext = app
-                        )
-                    }
-                }
-            )
-
-            TradeSimScaffold(
-                viewModel = viewModel,
-                userEmail = user.email.orEmpty(),
-                userDisplayName = user.displayName.orEmpty(),
-                onSignOut = {
-                    performSignOut(
-                        credentialManager = credentialManager,
-                        scope = scope
-                    )
-                }
-            )
-        }
-    }
+    TradeSimScaffold(viewModel = viewModel)
 }
 
 private data class NavItem(
@@ -169,7 +113,7 @@ private data class NavItem(
 
 private val mainNavItems = listOf(
     NavItem(AppTab.HOME, Icons.Filled.Home, Icons.Outlined.Home),
-    NavItem(AppTab.MARKETS, Icons.Filled.ShowChart, Icons.Outlined.ShowChart),
+    NavItem(AppTab.MARKETS, Icons.AutoMirrored.Filled.ShowChart, Icons.AutoMirrored.Outlined.ShowChart),
     NavItem(AppTab.TRADE, Icons.Filled.SwapHoriz, Icons.Outlined.SwapHoriz),
     NavItem(AppTab.PORTFOLIO, Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet),
     NavItem(AppTab.PROFILE, Icons.Filled.Person, Icons.Outlined.Person)
@@ -177,10 +121,7 @@ private val mainNavItems = listOf(
 
 @Composable
 private fun TradeSimScaffold(
-    viewModel: TradeSimViewModel,
-    userEmail: String,
-    userDisplayName: String,
-    onSignOut: () -> Unit
+    viewModel: TradeSimViewModel
 ) {
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val detailSymbol by viewModel.detailSymbol.collectAsStateWithLifecycle()
@@ -343,7 +284,7 @@ private fun TradeSimScaffold(
                 Box(modifier = Modifier.weight(1f)) {
                     when (selectedTab) {
                         AppTab.HOME -> HomeScreen(
-                            displayName = profile?.displayName ?: userDisplayName,
+                            displayName = profile?.displayName ?: UserProfile.DEFAULT_DISPLAY_NAME,
                             metrics = metrics,
                             allAssets = allAssets,
                             quotes = quotes,
@@ -426,8 +367,7 @@ private fun TradeSimScaffold(
                         )
 
                         AppTab.PROFILE -> ProfileScreen(
-                            displayName = profile?.displayName ?: userDisplayName,
-                            email = profile?.email ?: userEmail,
+                            displayName = profile?.displayName ?: UserProfile.DEFAULT_DISPLAY_NAME,
                             metrics = metrics,
                             totalTrades = transactions.size,
                             directoryInfo = directoryInfo,
@@ -437,14 +377,14 @@ private fun TradeSimScaffold(
                             notificationsEnabled = notificationsEnabled,
                             providers = viewModel.marketRepo.getProviderSummary(),
                             isResetting = isResetting,
+                            onUpdateDisplayName = { viewModel.updateDisplayName(it) },
                             onToggleNotifications = { viewModel.setNotificationsEnabled(it) },
                             onSyncDirectory = { viewModel.syncNasdaqDirectoryNow() },
                             onCreateCustomWatchlist = { viewModel.createCustomWatchlist(it) },
                             onDeleteCustomWatchlist = { viewModel.deleteCustomWatchlist(it) },
                             onToggleAlertActive = { viewModel.toggleAlertActive(it) },
                             onDeleteAlert = { viewModel.deleteAlert(it) },
-                            onResetAccount = { viewModel.resetPaperAccount() },
-                            onSignOut = onSignOut
+                            onResetAccount = { viewModel.resetPaperAccount() }
                         )
                     }
                 }

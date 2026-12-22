@@ -1,5 +1,18 @@
 package com.example.data
 
+import androidx.room.withTransaction
+import com.example.data.local.CustomWatchlistEntity
+import com.example.data.local.PortfolioSnapshotEntity
+import com.example.data.local.PositionEntity
+import com.example.data.local.PriceAlertEntity
+import com.example.data.local.TradeOrderEntity
+import com.example.data.local.TradeSimDatabase
+import com.example.data.local.TransactionEntity
+import com.example.data.local.UserProfileEntity
+import com.example.data.local.WatchlistItemEntity
+import com.example.data.local.decodeSymbolsList
+import com.example.data.local.encodeSymbolsList
+import com.example.data.local.toModel
 import com.example.model.AlertCondition
 import com.example.model.AlertStatus
 import com.example.model.AssetQuote
@@ -17,526 +30,359 @@ import com.example.model.TradeOrder
 import com.example.model.TransactionRecord
 import com.example.model.UserProfile
 import com.example.model.WatchlistItem
-import com.example.util.Formatters
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.DocumentSnapshot
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.Query
-import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
+/**
+ * Local Room-backed trading repository.
+ * Completely independent from remote market data providers so portfolio data,
+ * positions, order history, watchlists, and alerts work 100% offline.
+ */
 class TradingRepository(
-    private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val database: TradeSimDatabase
 ) {
-
-    private fun requireSignedInMatching(expectedUserId: String) {
-        val uid = auth.currentUser?.uid
-            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
-        check(uid == expectedUserId) { "Signed-in user changed; refusing cross-user operation." }
-    }
-
-    private fun userDoc(userId: String) = db.collection("users").document(userId)
+    private val dao = database.tradeSimDao()
 
     suspend fun ensureUserProfileInitialized(
-        userId: String,
-        email: String,
-        displayName: String
-    ): Result<Unit> {
-        val docRef = userDoc(userId)
-        return try {
-            requireSignedInMatching(userId)
-            val snapshot = docRef.get().await()
-            if (!snapshot.exists()) {
-                val batch = db.batch()
-                val profilePayload = mapOf(
-                    "userId" to userId,
-                    "email" to email.take(200),
-                    "displayName" to displayName.ifBlank { "Paper Trader" }.take(120),
-                    "cashBalance" to UserProfile.INITIAL_VIRTUAL_BALANCE,
-                    "initialBalance" to UserProfile.INITIAL_VIRTUAL_BALANCE,
-                    "totalRealizedPnL" to 0.0,
-                    "totalFeesPaid" to 0.0,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
+        userId: String = UserProfile.LOCAL_USER_ID,
+        email: String = "",
+        displayName: String = UserProfile.DEFAULT_DISPLAY_NAME
+    ): Result<Unit> = runSafe {
+        database.withTransaction {
+            val existing = dao.getProfileOnce(userId)
+            if (existing == null) {
+                val now = System.currentTimeMillis()
+                dao.insertProfileIfAbsent(
+                    UserProfileEntity(
+                        userId = userId,
+                        displayName = displayName.ifBlank { UserProfile.DEFAULT_DISPLAY_NAME }.take(80),
+                        email = email.take(200),
+                        cashBalance = UserProfile.INITIAL_VIRTUAL_BALANCE,
+                        initialBalance = UserProfile.INITIAL_VIRTUAL_BALANCE,
+                        totalRealizedPnL = 0.0,
+                        totalFeesPaid = 0.0,
+                        createdAtMillis = now,
+                        updatedAtMillis = now
+                    )
                 )
-                batch.set(docRef, profilePayload)
 
-                // Seed verified NASDAQ starter watchlist
                 val starters = listOf(
-                    Triple("AAPL", "Apple Inc. - Common Stock", "STOCK"),
-                    Triple("MSFT", "Microsoft Corporation - Common Stock", "STOCK"),
-                    Triple("NVDA", "NVIDIA Corporation - Common Stock", "STOCK"),
-                    Triple("QQQ", "Invesco QQQ Trust, Series 1", "ETF"),
-                    Triple("TLT", "iShares 20+ Year Treasury Bond ETF", "ETF")
+                    WatchlistItemEntity("AAPL", "Apple Inc. - Common Stock", "STOCK", "NASDAQ", now),
+                    WatchlistItemEntity("MSFT", "Microsoft Corporation - Common Stock", "STOCK", "NASDAQ", now),
+                    WatchlistItemEntity("NVDA", "NVIDIA Corporation - Common Stock", "STOCK", "NASDAQ", now),
+                    WatchlistItemEntity("QQQ", "Invesco QQQ Trust, Series 1", "ETF", "NASDAQ", now),
+                    WatchlistItemEntity("TLT", "iShares 20+ Year Treasury Bond ETF", "ETF", "NASDAQ", now)
                 )
-                for ((sym, name, cat) in starters) {
-                    val docId = Formatters.sanitizeDocId(sym)
-                    batch.set(
-                        docRef.collection("watchlist").document(docId),
-                        mapOf(
-                            "symbol" to sym,
-                            "name" to name,
-                            "category" to cat,
-                            "exchange" to "NASDAQ",
-                            "createdAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
+                dao.insertWatchlistItemsIgnore(starters)
 
-                batch.set(
-                    docRef.collection("portfolio_snapshots").document("snap_initial"),
-                    mapOf(
-                        "totalValue" to UserProfile.INITIAL_VIRTUAL_BALANCE,
-                        "cashBalance" to UserProfile.INITIAL_VIRTUAL_BALANCE,
-                        "investedValue" to 0.0,
-                        "unrealizedPnL" to 0.0,
-                        "realizedPnL" to 0.0,
-                        "createdAt" to FieldValue.serverTimestamp()
+                dao.insertSnapshot(
+                    PortfolioSnapshotEntity(
+                        id = "snap_initial",
+                        totalValue = UserProfile.INITIAL_VIRTUAL_BALANCE,
+                        cashBalance = UserProfile.INITIAL_VIRTUAL_BALANCE,
+                        investedValue = 0.0,
+                        unrealizedPnL = 0.0,
+                        realizedPnL = 0.0,
+                        createdAtMillis = now
                     )
                 )
-
-                batch.commit().await()
             }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path)
-            Result.failure(e)
         }
     }
 
-    fun observeProfile(userId: String): Flow<UserProfile?> =
-        userDoc(userId)
-            .snapshots()
-            .map { it.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
-            .catch { error ->
-                logIfActiveUser(userId, error, OperationType.GET, "users/$userId")
-                throw error
-            }
+    suspend fun updateDisplayName(
+        userId: String = UserProfile.LOCAL_USER_ID,
+        displayName: String
+    ): Result<Unit> = runSafe {
+        val clean = displayName.trim().ifBlank { UserProfile.DEFAULT_DISPLAY_NAME }.take(80)
+        database.withTransaction {
+            val existing = dao.getProfileOnce(userId)
+                ?: throw IllegalStateException("Local trader profile not found.")
+            dao.updateProfile(
+                existing.copy(
+                    displayName = clean,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+            )
+        }
+    }
 
-    fun observePositions(userId: String): Flow<List<Position>> =
-        userDoc(userId).collection("positions")
-            .snapshots()
-            .map { snap ->
-                snap.toObjects(Position::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .sortedByDescending { it.totalCostBasis }
-            }
-            .catch { error ->
-                logIfActiveUser(userId, error, OperationType.LIST, "users/$userId/positions")
-                throw error
-            }
+    fun observeProfile(userId: String = UserProfile.LOCAL_USER_ID): Flow<UserProfile?> =
+        dao.observeProfile(userId).map { it?.toModel() }
 
-    fun observeOrders(userId: String): Flow<List<TradeOrder>> =
-        userDoc(userId).collection("orders")
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .snapshots()
-            .map { snap ->
-                snap.toObjects(TradeOrder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }
-            .catch { error ->
-                logIfActiveUser(userId, error, OperationType.LIST, "users/$userId/orders")
-                throw error
-            }
+    fun observePositions(userId: String = UserProfile.LOCAL_USER_ID): Flow<List<Position>> =
+        dao.observePositions().map { list -> list.map { it.toModel() } }
 
-    fun observeTransactions(userId: String): Flow<List<TransactionRecord>> =
-        userDoc(userId).collection("transactions")
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .snapshots()
-            .map { snap ->
-                snap.toObjects(TransactionRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }
-            .catch { error ->
-                logIfActiveUser(userId, error, OperationType.LIST, "users/$userId/transactions")
-                throw error
-            }
+    fun observeOrders(userId: String = UserProfile.LOCAL_USER_ID): Flow<List<TradeOrder>> =
+        dao.observeOrders().map { list -> list.map { it.toModel() } }
 
-    fun observeWatchlist(userId: String): Flow<List<WatchlistItem>> =
-        userDoc(userId).collection("watchlist")
-            .snapshots()
-            .map { snap ->
-                snap.toObjects(WatchlistItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .sortedBy { it.symbol }
-            }
-            .catch { error ->
-                logIfActiveUser(userId, error, OperationType.LIST, "users/$userId/watchlist")
-                throw error
-            }
+    fun observeTransactions(userId: String = UserProfile.LOCAL_USER_ID): Flow<List<TransactionRecord>> =
+        dao.observeTransactions().map { list -> list.map { it.toModel() } }
 
-    fun observeCustomWatchlists(userId: String): Flow<List<CustomWatchlist>> =
-        userDoc(userId).collection("watchlists")
-            .snapshots()
-            .map { snap ->
-                snap.toObjects(CustomWatchlist::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .sortedBy { it.name.lowercase() }
-            }
-            .catch { error ->
-                logIfActiveUser(userId, error, OperationType.LIST, "users/$userId/watchlists")
-                throw error
-            }
+    fun observeWatchlist(userId: String = UserProfile.LOCAL_USER_ID): Flow<List<WatchlistItem>> =
+        dao.observeWatchlist().map { list -> list.map { it.toModel() } }
 
-    fun observePriceAlerts(userId: String): Flow<List<PriceAlert>> =
-        userDoc(userId).collection("price_alerts")
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .snapshots()
-            .map { snap ->
-                snap.toObjects(PriceAlert::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }
-            .catch { error ->
-                logIfActiveUser(userId, error, OperationType.LIST, "users/$userId/price_alerts")
-                throw error
-            }
+    fun observeCustomWatchlists(userId: String = UserProfile.LOCAL_USER_ID): Flow<List<CustomWatchlist>> =
+        dao.observeCustomWatchlists().map { list -> list.map { it.toModel() } }
 
-    fun observeSnapshots(userId: String): Flow<List<PortfolioSnapshot>> =
-        userDoc(userId).collection("portfolio_snapshots")
-            .orderBy("createdAt", Query.Direction.ASCENDING)
-            .snapshots()
-            .map { snap ->
-                snap.toObjects(PortfolioSnapshot::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }
-            .catch { error ->
-                logIfActiveUser(userId, error, OperationType.LIST, "users/$userId/portfolio_snapshots")
-                throw error
-            }
+    fun observePriceAlerts(userId: String = UserProfile.LOCAL_USER_ID): Flow<List<PriceAlert>> =
+        dao.observePriceAlerts().map { list -> list.map { it.toModel() } }
+
+    fun observeSnapshots(userId: String = UserProfile.LOCAL_USER_ID): Flow<List<PortfolioSnapshot>> =
+        dao.observeSnapshots().map { list -> list.map { it.toModel() } }
 
     suspend fun toggleWatchlist(
-        userId: String,
+        userId: String = UserProfile.LOCAL_USER_ID,
         asset: MarketAsset,
         currentlyWatchlisted: Boolean
-    ): Result<Boolean> {
-        val docId = Formatters.sanitizeDocId(asset.symbol)
-        val docRef = userDoc(userId).collection("watchlist").document(docId)
-        return try {
-            requireSignedInMatching(userId)
-            if (currentlyWatchlisted) {
-                docRef.delete().await()
-                Result.success(false)
-            } else {
-                docRef.set(
-                    mapOf(
-                        "symbol" to asset.symbol,
-                        "name" to asset.name.take(160),
-                        "category" to asset.category.name,
-                        "exchange" to asset.exchange.take(40),
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-                Result.success(true)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path)
-            Result.failure(e)
+    ): Result<Boolean> = runSafe {
+        val symbol = asset.symbol.trim().uppercase()
+        if (currentlyWatchlisted) {
+            dao.deleteWatchlistItem(symbol)
+            false
+        } else {
+            dao.insertWatchlistItem(
+                WatchlistItemEntity(
+                    symbol = symbol,
+                    name = asset.name.take(160),
+                    category = asset.category.name,
+                    exchange = asset.exchange.take(40),
+                    createdAtMillis = System.currentTimeMillis()
+                )
+            )
+            true
         }
     }
 
-    suspend fun createCustomWatchlist(userId: String, name: String): Result<String> {
+    suspend fun createCustomWatchlist(
+        userId: String = UserProfile.LOCAL_USER_ID,
+        name: String
+    ): Result<String> = runSafe {
         val cleanName = name.trim().take(40)
         require(cleanName.isNotEmpty()) { "Watchlist name cannot be empty." }
+        val now = System.currentTimeMillis()
         val listId = "wl_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-        val ref = userDoc(userId).collection("watchlists").document(listId)
-        return try {
-            requireSignedInMatching(userId)
-            ref.set(
-                mapOf(
-                    "name" to cleanName,
-                    "symbols" to emptyList<String>(),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(listId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, ref.path)
-            Result.failure(e)
-        }
+        dao.upsertCustomWatchlist(
+            CustomWatchlistEntity(
+                id = listId,
+                name = cleanName,
+                symbolsJson = encodeSymbolsList(emptyList()),
+                createdAtMillis = now,
+                updatedAtMillis = now
+            )
+        )
+        listId
     }
 
     suspend fun toggleSymbolInCustomWatchlist(
-        userId: String,
+        userId: String = UserProfile.LOCAL_USER_ID,
         watchlist: CustomWatchlist,
         symbol: String
-    ): Result<Boolean> {
-        val ref = userDoc(userId).collection("watchlists").document(watchlist.id)
-        return try {
-            requireSignedInMatching(userId)
-            val upper = symbol.trim().uppercase()
-            val exists = watchlist.symbols.any { it.equals(upper, ignoreCase = true) }
+    ): Result<Boolean> = runSafe {
+        val upper = symbol.trim().uppercase()
+        database.withTransaction {
+            val current = dao.getCustomWatchlistOnce(watchlist.id)
+                ?: throw IllegalStateException("Watchlist not found.")
+            val currentSymbols = decodeSymbolsList(current.symbolsJson)
+            val exists = currentSymbols.any { it.equals(upper, ignoreCase = true) }
             val updated = if (exists) {
-                watchlist.symbols.filterNot { it.equals(upper, ignoreCase = true) }
+                currentSymbols.filterNot { it.equals(upper, ignoreCase = true) }
             } else {
-                (watchlist.symbols + upper).distinct().take(100)
+                (currentSymbols + upper).distinct().take(100)
             }
-            ref.update(
-                mapOf(
-                    "symbols" to updated,
-                    "updatedAt" to FieldValue.serverTimestamp()
+            dao.upsertCustomWatchlist(
+                current.copy(
+                    symbolsJson = encodeSymbolsList(updated),
+                    updatedAtMillis = System.currentTimeMillis()
                 )
-            ).await()
-            Result.success(!exists)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, ref.path)
-            Result.failure(e)
+            )
+            !exists
         }
     }
 
-    suspend fun deleteCustomWatchlist(userId: String, watchlistId: String): Result<Unit> {
-        val ref = userDoc(userId).collection("watchlists").document(watchlistId)
-        return try {
-            requireSignedInMatching(userId)
-            ref.delete().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, ref.path)
-            Result.failure(e)
-        }
+    suspend fun deleteCustomWatchlist(
+        userId: String = UserProfile.LOCAL_USER_ID,
+        watchlistId: String
+    ): Result<Unit> = runSafe {
+        dao.deleteCustomWatchlist(watchlistId)
     }
 
     suspend fun createPriceAlert(
-        userId: String,
+        userId: String = UserProfile.LOCAL_USER_ID,
         asset: MarketAsset,
         targetPrice: Double,
         condition: AlertCondition
-    ): Result<String> {
+    ): Result<String> = runSafe {
         require(targetPrice.isFinite() && targetPrice > 0.0) { "Target price must be greater than zero." }
+        val now = System.currentTimeMillis()
         val alertId = "al_${UUID.randomUUID().toString().replace("-", "").take(14)}"
-        val ref = userDoc(userId).collection("price_alerts").document(alertId)
-        return try {
-            requireSignedInMatching(userId)
-            ref.set(
-                mapOf(
-                    "symbol" to asset.symbol,
-                    "name" to asset.name.take(160),
-                    "targetPrice" to PaperTradingEngine.roundMoney(targetPrice),
-                    "condition" to condition.name,
-                    "status" to AlertStatus.ACTIVE.name,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
+        dao.upsertPriceAlert(
+            PriceAlertEntity(
+                id = alertId,
+                symbol = asset.symbol.trim().uppercase(),
+                name = asset.name.take(160),
+                targetPrice = PaperTradingEngine.roundMoney(targetPrice),
+                condition = condition.name,
+                status = AlertStatus.ACTIVE.name,
+                createdAtMillis = now,
+                updatedAtMillis = now,
+                triggeredAtMillis = null
+            )
+        )
+        alertId
+    }
+
+    suspend fun markAlertTriggered(
+        userId: String = UserProfile.LOCAL_USER_ID,
+        alertId: String
+    ): Result<Unit> = runSafe {
+        database.withTransaction {
+            val current = dao.getPriceAlertOnce(alertId) ?: return@withTransaction
+            val now = System.currentTimeMillis()
+            dao.upsertPriceAlert(
+                current.copy(
+                    status = AlertStatus.TRIGGERED.name,
+                    triggeredAtMillis = now,
+                    updatedAtMillis = now
                 )
-            ).await()
-            Result.success(alertId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, ref.path)
-            Result.failure(e)
+            )
         }
     }
 
-    suspend fun markAlertTriggered(userId: String, alertId: String): Result<Unit> {
-        val ref = userDoc(userId).collection("price_alerts").document(alertId)
-        return try {
-            requireSignedInMatching(userId)
-            ref.update(
-                mapOf(
-                    "status" to AlertStatus.TRIGGERED.name,
-                    "triggeredAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
+    suspend fun setAlertActive(
+        userId: String = UserProfile.LOCAL_USER_ID,
+        alertId: String,
+        active: Boolean
+    ): Result<Unit> = runSafe {
+        database.withTransaction {
+            val current = dao.getPriceAlertOnce(alertId) ?: return@withTransaction
+            dao.upsertPriceAlert(
+                current.copy(
+                    status = if (active) AlertStatus.ACTIVE.name else AlertStatus.DISABLED.name,
+                    updatedAtMillis = System.currentTimeMillis()
                 )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, ref.path)
-            Result.failure(e)
+            )
         }
     }
 
-    suspend fun setAlertActive(userId: String, alertId: String, active: Boolean): Result<Unit> {
-        val ref = userDoc(userId).collection("price_alerts").document(alertId)
-        return try {
-            requireSignedInMatching(userId)
-            ref.update(
-                mapOf(
-                    "status" to if (active) AlertStatus.ACTIVE.name else AlertStatus.DISABLED.name,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, ref.path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun deletePriceAlert(userId: String, alertId: String): Result<Unit> {
-        val ref = userDoc(userId).collection("price_alerts").document(alertId)
-        return try {
-            requireSignedInMatching(userId)
-            ref.delete().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, ref.path)
-            Result.failure(e)
-        }
+    suspend fun deletePriceAlert(
+        userId: String = UserProfile.LOCAL_USER_ID,
+        alertId: String
+    ): Result<Unit> = runSafe {
+        dao.deletePriceAlert(alertId)
     }
 
     suspend fun executeMarketOrder(
-        userId: String,
+        userId: String = UserProfile.LOCAL_USER_ID,
         asset: MarketAsset,
         side: OrderSide,
         quantity: Double,
         quote: AssetQuote,
         idempotencyOrderId: String = "ord_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-    ): Result<TransactionRecord> {
+    ): Result<TransactionRecord> = runSafe {
         val txId = "tx_${idempotencyOrderId.removePrefix("ord_")}"
-        val posId = Formatters.sanitizeDocId(asset.symbol)
-        val profileRef = userDoc(userId)
-        val posRef = profileRef.collection("positions").document(posId)
-        val orderRef = profileRef.collection("orders").document(idempotencyOrderId)
-        val txRef = profileRef.collection("transactions").document(txId)
+        val symbol = asset.symbol.trim().uppercase()
 
-        return try {
-            requireSignedInMatching(userId)
-            val resultRecord = db.runTransaction { transaction ->
-                // Idempotency guard prevents duplicate execution on retries
-                if (transaction.get(orderRef).exists()) {
-                    throw IllegalStateException("Duplicate order submission prevented.")
-                }
-                val profile = transaction.get(profileRef).toObject(UserProfile::class.java)
-                    ?: throw IllegalStateException("Virtual account profile not found.")
-                val posSnap = transaction.get(posRef)
-                val existingPos = if (posSnap.exists()) posSnap.toObject(Position::class.java) else null
+        database.withTransaction {
+            // Idempotency guard prevents duplicate order execution
+            if (dao.getOrderOnce(idempotencyOrderId) != null ||
+                dao.getTransactionByOrderId(idempotencyOrderId) != null
+            ) {
+                throw IllegalStateException("Duplicate order submission prevented.")
+            }
 
-                val fill = PaperTradingEngine.computeFill(
-                    profile = profile,
-                    existingPosition = existingPos,
-                    asset = asset,
-                    side = side,
-                    quantity = quantity,
-                    executionPrice = quote.price
-                ).getOrThrow()
+            val profileEntity = dao.getProfileOnce(userId)
+                ?: throw IllegalStateException("Local virtual account profile not found.")
+            val existingPosEntity = dao.getPositionOnce(symbol)
 
-                transaction.update(
-                    profileRef,
-                    mapOf(
-                        "cashBalance" to fill.newCashBalance,
-                        "totalRealizedPnL" to fill.newTotalRealizedPnL,
-                        "totalFeesPaid" to fill.newTotalFeesPaid,
-                        "updatedAt" to FieldValue.serverTimestamp()
+            val fill = PaperTradingEngine.computeFill(
+                profile = profileEntity.toModel(),
+                existingPosition = existingPosEntity?.toModel(),
+                asset = asset,
+                side = side,
+                quantity = quantity,
+                executionPrice = quote.price
+            ).getOrThrow()
+
+            val now = System.currentTimeMillis()
+
+            dao.updateProfile(
+                profileEntity.copy(
+                    cashBalance = fill.newCashBalance,
+                    totalRealizedPnL = fill.newTotalRealizedPnL,
+                    totalFeesPaid = fill.newTotalFeesPaid,
+                    updatedAtMillis = now
+                )
+            )
+
+            if (fill.newPositionQty <= 0.0) {
+                dao.deletePosition(symbol)
+            } else {
+                dao.upsertPosition(
+                    PositionEntity(
+                        symbol = symbol,
+                        name = asset.name.take(160),
+                        category = asset.category.name,
+                        quantity = fill.newPositionQty,
+                        averageCost = fill.newAverageCost,
+                        totalCostBasis = fill.newTotalCostBasis,
+                        createdAtMillis = existingPosEntity?.createdAtMillis ?: now,
+                        updatedAtMillis = now
                     )
                 )
+            }
 
-                if (fill.newPositionQty <= 0.0) {
-                    if (posSnap.exists()) transaction.delete(posRef)
-                } else if (!posSnap.exists()) {
-                    transaction.set(
-                        posRef,
-                        mapOf(
-                            "symbol" to asset.symbol,
-                            "name" to asset.name.take(160),
-                            "category" to asset.category.name,
-                            "quantity" to fill.newPositionQty,
-                            "averageCost" to fill.newAverageCost,
-                            "totalCostBasis" to fill.newTotalCostBasis,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                } else {
-                    transaction.update(
-                        posRef,
-                        mapOf(
-                            "quantity" to fill.newPositionQty,
-                            "averageCost" to fill.newAverageCost,
-                            "totalCostBasis" to fill.newTotalCostBasis,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
+            val cleanQty = PaperTradingEngine.roundQty(quantity)
+            val execPrice = PaperTradingEngine.roundMoney(quote.price)
 
-                transaction.set(
-                    orderRef,
-                    mapOf(
-                        "symbol" to asset.symbol,
-                        "name" to asset.name.take(160),
-                        "category" to asset.category.name,
-                        "side" to side.name,
-                        "orderType" to OrderType.MARKET.name,
-                        "quantity" to PaperTradingEngine.roundQty(quantity),
-                        "executedPrice" to PaperTradingEngine.roundMoney(quote.price),
-                        "fee" to fill.fee,
-                        "totalValue" to fill.grossAmount,
-                        "status" to OrderStatus.FILLED.name,
-                        "provider" to quote.provider.take(64),
-                        "dataStatus" to quote.dataStatus.name,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                        "filledAt" to FieldValue.serverTimestamp()
-                    )
-                )
-
-                transaction.set(
-                    txRef,
-                    mapOf(
-                        "orderId" to idempotencyOrderId,
-                        "symbol" to asset.symbol,
-                        "name" to asset.name.take(160),
-                        "category" to asset.category.name,
-                        "side" to side.name,
-                        "orderType" to OrderType.MARKET.name,
-                        "quantity" to PaperTradingEngine.roundQty(quantity),
-                        "price" to PaperTradingEngine.roundMoney(quote.price),
-                        "grossAmount" to fill.grossAmount,
-                        "fee" to fill.fee,
-                        "netAmount" to fill.netAmount,
-                        "realizedPnL" to fill.realizedPnLDelta,
-                        "provider" to quote.provider.take(64),
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
-                )
-
-                TransactionRecord(
-                    id = txId,
-                    orderId = idempotencyOrderId,
-                    symbol = asset.symbol,
-                    name = asset.name,
+            dao.insertOrder(
+                TradeOrderEntity(
+                    id = idempotencyOrderId,
+                    symbol = symbol,
+                    name = asset.name.take(160),
                     category = asset.category.name,
                     side = side.name,
                     orderType = OrderType.MARKET.name,
-                    quantity = PaperTradingEngine.roundQty(quantity),
-                    price = PaperTradingEngine.roundMoney(quote.price),
-                    grossAmount = fill.grossAmount,
+                    quantity = cleanQty,
+                    limitPrice = null,
+                    executedPrice = execPrice,
                     fee = fill.fee,
-                    netAmount = fill.netAmount,
-                    realizedPnL = fill.realizedPnLDelta,
-                    provider = quote.provider
+                    totalValue = fill.grossAmount,
+                    status = OrderStatus.FILLED.name,
+                    provider = quote.provider.take(64),
+                    dataStatus = quote.dataStatus.name,
+                    createdAtMillis = now,
+                    updatedAtMillis = now,
+                    filledAtMillis = now
                 )
-            }.await()
+            )
 
-            Result.success(resultRecord)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, orderRef.path)
-            Result.failure(e)
+            val txEntity = TransactionEntity(
+                id = txId,
+                orderId = idempotencyOrderId,
+                symbol = symbol,
+                name = asset.name.take(160),
+                category = asset.category.name,
+                side = side.name,
+                orderType = OrderType.MARKET.name,
+                quantity = cleanQty,
+                price = execPrice,
+                grossAmount = fill.grossAmount,
+                fee = fill.fee,
+                netAmount = fill.netAmount,
+                realizedPnL = fill.realizedPnLDelta,
+                provider = quote.provider.take(64),
+                createdAtMillis = now
+            )
+            dao.insertTransaction(txEntity)
+            txEntity.toModel()
         }
     }
 
     suspend fun placeLimitOrder(
-        userId: String,
+        userId: String = UserProfile.LOCAL_USER_ID,
         asset: MarketAsset,
         side: OrderSide,
         quantity: Double,
@@ -545,276 +391,234 @@ class TradingRepository(
         ownedQuantity: Double,
         providerName: String,
         dataStatus: DataStatus
-    ): Result<String> {
-        val orderId = "ord_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-        val orderRef = userDoc(userId).collection("orders").document(orderId)
-        return try {
-            requireSignedInMatching(userId)
-            val preview = PaperTradingEngine.previewOrder(
-                asset = asset,
-                side = side,
-                quantity = quantity,
-                executionPrice = limitPrice,
-                availableCash = availableCash,
-                ownedQuantity = ownedQuantity
-            )
-            if (preview.validationError != null) {
-                return Result.failure(IllegalArgumentException(preview.validationError))
-            }
-
-            orderRef.set(
-                mapOf(
-                    "symbol" to asset.symbol,
-                    "name" to asset.name.take(160),
-                    "category" to asset.category.name,
-                    "side" to side.name,
-                    "orderType" to OrderType.LIMIT.name,
-                    "quantity" to preview.quantity,
-                    "limitPrice" to PaperTradingEngine.roundMoney(limitPrice),
-                    "fee" to preview.fee,
-                    "totalValue" to preview.grossAmount,
-                    "status" to OrderStatus.PENDING.name,
-                    "provider" to providerName.ifBlank { "Limit Order Book" }.take(64),
-                    "dataStatus" to dataStatus.name,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(orderId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, orderRef.path)
-            Result.failure(e)
+    ): Result<String> = runSafe {
+        val preview = PaperTradingEngine.previewOrder(
+            asset = asset,
+            side = side,
+            quantity = quantity,
+            executionPrice = limitPrice,
+            availableCash = availableCash,
+            ownedQuantity = ownedQuantity
+        )
+        if (preview.validationError != null) {
+            throw IllegalArgumentException(preview.validationError)
         }
+        val orderId = "ord_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val now = System.currentTimeMillis()
+        dao.insertOrder(
+            TradeOrderEntity(
+                id = orderId,
+                symbol = asset.symbol.trim().uppercase(),
+                name = asset.name.take(160),
+                category = asset.category.name,
+                side = side.name,
+                orderType = OrderType.LIMIT.name,
+                quantity = preview.quantity,
+                limitPrice = PaperTradingEngine.roundMoney(limitPrice),
+                executedPrice = null,
+                fee = preview.fee,
+                totalValue = preview.grossAmount,
+                status = OrderStatus.PENDING.name,
+                provider = providerName.ifBlank { "Limit Order Book" }.take(64),
+                dataStatus = dataStatus.name,
+                createdAtMillis = now,
+                updatedAtMillis = now,
+                filledAtMillis = null
+            )
+        )
+        orderId
     }
 
-    suspend fun cancelPendingOrder(userId: String, orderId: String): Result<Unit> {
-        val orderRef = userDoc(userId).collection("orders").document(orderId)
-        return try {
-            requireSignedInMatching(userId)
-            orderRef.update(
-                mapOf(
-                    "status" to OrderStatus.CANCELLED.name,
-                    "updatedAt" to FieldValue.serverTimestamp()
+    suspend fun cancelPendingOrder(
+        userId: String = UserProfile.LOCAL_USER_ID,
+        orderId: String
+    ): Result<Unit> = runSafe {
+        database.withTransaction {
+            val current = dao.getOrderOnce(orderId)
+                ?: throw IllegalStateException("Order not found.")
+            if (OrderStatus.fromRaw(current.status) != OrderStatus.PENDING) {
+                throw IllegalStateException("Only pending orders can be cancelled.")
+            }
+            dao.updateOrder(
+                current.copy(
+                    status = OrderStatus.CANCELLED.name,
+                    updatedAtMillis = System.currentTimeMillis()
                 )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, orderRef.path)
-            Result.failure(e)
+            )
         }
     }
 
     suspend fun fillPendingLimitOrder(
-        userId: String,
+        userId: String = UserProfile.LOCAL_USER_ID,
         order: TradeOrder,
         asset: MarketAsset,
         quote: AssetQuote
-    ): Result<Boolean> {
+    ): Result<Boolean> = runSafe {
         val txId = "tx_${order.id.removePrefix("ord_")}"
-        val posId = Formatters.sanitizeDocId(asset.symbol)
-        val profileRef = userDoc(userId)
-        val posRef = profileRef.collection("positions").document(posId)
-        val orderRef = profileRef.collection("orders").document(order.id)
-        val txRef = profileRef.collection("transactions").document(txId)
+        val symbol = asset.symbol.trim().uppercase()
 
-        return try {
-            requireSignedInMatching(userId)
-            val filled = db.runTransaction { transaction ->
-                val liveOrder = transaction.get(orderRef).toObject(TradeOrder::class.java) ?: return@runTransaction false
-                if (liveOrder.orderStatus() != OrderStatus.PENDING) return@runTransaction false
-                if (transaction.get(txRef).exists()) return@runTransaction false
+        database.withTransaction {
+            val liveOrder = dao.getOrderOnce(order.id) ?: return@withTransaction false
+            if (OrderStatus.fromRaw(liveOrder.status) != OrderStatus.PENDING) return@withTransaction false
+            if (dao.getTransactionByOrderId(order.id) != null) return@withTransaction false
 
-                val profile = transaction.get(profileRef).toObject(UserProfile::class.java) ?: return@runTransaction false
-                val posSnap = transaction.get(posRef)
-                val existingPos = if (posSnap.exists()) posSnap.toObject(Position::class.java) else null
+            val profileEntity = dao.getProfileOnce(userId) ?: return@withTransaction false
+            val existingPosEntity = dao.getPositionOnce(symbol)
 
-                val execPrice = liveOrder.limitPrice ?: quote.price
-                val fill = PaperTradingEngine.computeFill(
-                    profile = profile,
-                    existingPosition = existingPos,
-                    asset = asset,
-                    side = liveOrder.orderSide(),
+            val execPrice = PaperTradingEngine.roundMoney(liveOrder.limitPrice ?: quote.price)
+            val fill = PaperTradingEngine.computeFill(
+                profile = profileEntity.toModel(),
+                existingPosition = existingPosEntity?.toModel(),
+                asset = asset,
+                side = OrderSide.fromRaw(liveOrder.side),
+                quantity = liveOrder.quantity,
+                executionPrice = execPrice
+            ).getOrNull() ?: return@withTransaction false
+
+            val now = System.currentTimeMillis()
+
+            dao.updateProfile(
+                profileEntity.copy(
+                    cashBalance = fill.newCashBalance,
+                    totalRealizedPnL = fill.newTotalRealizedPnL,
+                    totalFeesPaid = fill.newTotalFeesPaid,
+                    updatedAtMillis = now
+                )
+            )
+
+            if (fill.newPositionQty <= 0.0) {
+                dao.deletePosition(symbol)
+            } else {
+                dao.upsertPosition(
+                    PositionEntity(
+                        symbol = symbol,
+                        name = asset.name.take(160),
+                        category = asset.category.name,
+                        quantity = fill.newPositionQty,
+                        averageCost = fill.newAverageCost,
+                        totalCostBasis = fill.newTotalCostBasis,
+                        createdAtMillis = existingPosEntity?.createdAtMillis ?: now,
+                        updatedAtMillis = now
+                    )
+                )
+            }
+
+            dao.updateOrder(
+                liveOrder.copy(
+                    status = OrderStatus.FILLED.name,
+                    executedPrice = execPrice,
+                    fee = fill.fee,
+                    totalValue = fill.grossAmount,
+                    provider = quote.provider.take(64),
+                    dataStatus = quote.dataStatus.name,
+                    filledAtMillis = now,
+                    updatedAtMillis = now
+                )
+            )
+
+            dao.insertTransaction(
+                TransactionEntity(
+                    id = txId,
+                    orderId = liveOrder.id,
+                    symbol = symbol,
+                    name = asset.name.take(160),
+                    category = asset.category.name,
+                    side = liveOrder.side,
+                    orderType = OrderType.LIMIT.name,
                     quantity = liveOrder.quantity,
-                    executionPrice = execPrice
-                ).getOrNull() ?: return@runTransaction false
-
-                transaction.update(
-                    profileRef,
-                    mapOf(
-                        "cashBalance" to fill.newCashBalance,
-                        "totalRealizedPnL" to fill.newTotalRealizedPnL,
-                        "totalFeesPaid" to fill.newTotalFeesPaid,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                    price = execPrice,
+                    grossAmount = fill.grossAmount,
+                    fee = fill.fee,
+                    netAmount = fill.netAmount,
+                    realizedPnL = fill.realizedPnLDelta,
+                    provider = quote.provider.take(64),
+                    createdAtMillis = now
                 )
-
-                if (fill.newPositionQty <= 0.0) {
-                    if (posSnap.exists()) transaction.delete(posRef)
-                } else if (!posSnap.exists()) {
-                    transaction.set(
-                        posRef,
-                        mapOf(
-                            "symbol" to asset.symbol,
-                            "name" to asset.name.take(160),
-                            "category" to asset.category.name,
-                            "quantity" to fill.newPositionQty,
-                            "averageCost" to fill.newAverageCost,
-                            "totalCostBasis" to fill.newTotalCostBasis,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                } else {
-                    transaction.update(
-                        posRef,
-                        mapOf(
-                            "quantity" to fill.newPositionQty,
-                            "averageCost" to fill.newAverageCost,
-                            "totalCostBasis" to fill.newTotalCostBasis,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-
-                transaction.update(
-                    orderRef,
-                    mapOf(
-                        "status" to OrderStatus.FILLED.name,
-                        "executedPrice" to PaperTradingEngine.roundMoney(execPrice),
-                        "fee" to fill.fee,
-                        "totalValue" to fill.grossAmount,
-                        "provider" to quote.provider.take(64),
-                        "dataStatus" to quote.dataStatus.name,
-                        "filledAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-
-                transaction.set(
-                    txRef,
-                    mapOf(
-                        "orderId" to order.id,
-                        "symbol" to asset.symbol,
-                        "name" to asset.name.take(160),
-                        "category" to asset.category.name,
-                        "side" to liveOrder.side,
-                        "orderType" to OrderType.LIMIT.name,
-                        "quantity" to liveOrder.quantity,
-                        "price" to PaperTradingEngine.roundMoney(execPrice),
-                        "grossAmount" to fill.grossAmount,
-                        "fee" to fill.fee,
-                        "netAmount" to fill.netAmount,
-                        "realizedPnL" to fill.realizedPnLDelta,
-                        "provider" to quote.provider.take(64),
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                true
-            }.await()
-            Result.success(filled)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, orderRef.path)
-            Result.failure(e)
+            )
+            true
         }
     }
 
     suspend fun recordPortfolioSnapshot(
-        userId: String,
+        userId: String = UserProfile.LOCAL_USER_ID,
         metrics: PortfolioMetrics
-    ): Result<Unit> {
-        val snapId = "snap_${System.currentTimeMillis()}"
-        val snapRef = userDoc(userId).collection("portfolio_snapshots").document(snapId)
-        return try {
-            requireSignedInMatching(userId)
-            snapRef.set(
-                mapOf(
-                    "totalValue" to metrics.totalValue,
-                    "cashBalance" to metrics.cashBalance,
-                    "investedValue" to metrics.investedValue,
-                    "unrealizedPnL" to metrics.unrealizedPnL,
-                    "realizedPnL" to metrics.realizedPnL,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, snapRef.path)
-            Result.failure(e)
-        }
+    ): Result<Unit> = runSafe {
+        val now = System.currentTimeMillis()
+        dao.insertSnapshot(
+            PortfolioSnapshotEntity(
+                id = "snap_$now",
+                totalValue = metrics.totalValue,
+                cashBalance = metrics.cashBalance,
+                investedValue = metrics.investedValue,
+                unrealizedPnL = metrics.unrealizedPnL,
+                realizedPnL = metrics.realizedPnL,
+                createdAtMillis = now
+            )
+        )
     }
 
     /**
-     * Resets ONLY simulator portfolio records back to $100,000.
-     * NEVER deletes the user's Firebase account, credentials, or watchlists.
+     * Resets ONLY virtual portfolio records back to exactly $3,000.00 USD.
+     * Preserves trader display name, watchlists, custom watchlists, and price alerts.
      */
-    suspend fun resetVirtualAccount(userId: String): Result<Unit> {
-        val profileRef = userDoc(userId)
-        return try {
-            requireSignedInMatching(userId)
-            val positions = profileRef.collection("positions").get().await()
-            val orders = profileRef.collection("orders").get().await()
-            val txs = profileRef.collection("transactions").get().await()
-            val snaps = profileRef.collection("portfolio_snapshots").get().await()
+    suspend fun resetVirtualAccount(
+        userId: String = UserProfile.LOCAL_USER_ID
+    ): Result<Unit> = runSafe {
+        database.withTransaction {
+            dao.clearPositions()
+            dao.clearOrders()
+            dao.clearTransactions()
+            dao.clearSnapshots()
 
-            val allRefs = positions.documents + orders.documents + txs.documents + snaps.documents
-            allRefs.chunked(400).forEach { chunk ->
-                val batch = db.batch()
-                for (d in chunk) batch.delete(d.reference)
-                batch.commit().await()
+            val now = System.currentTimeMillis()
+            val existing = dao.getProfileOnce(userId)
+            if (existing != null) {
+                dao.updateProfile(
+                    existing.copy(
+                        cashBalance = UserProfile.INITIAL_VIRTUAL_BALANCE,
+                        initialBalance = UserProfile.INITIAL_VIRTUAL_BALANCE,
+                        totalRealizedPnL = 0.0,
+                        totalFeesPaid = 0.0,
+                        updatedAtMillis = now
+                    )
+                )
+            } else {
+                dao.insertProfileIfAbsent(
+                    UserProfileEntity(
+                        userId = userId,
+                        displayName = UserProfile.DEFAULT_DISPLAY_NAME,
+                        email = "",
+                        cashBalance = UserProfile.INITIAL_VIRTUAL_BALANCE,
+                        initialBalance = UserProfile.INITIAL_VIRTUAL_BALANCE,
+                        totalRealizedPnL = 0.0,
+                        totalFeesPaid = 0.0,
+                        createdAtMillis = now,
+                        updatedAtMillis = now
+                    )
+                )
             }
 
-            val finalBatch = db.batch()
-            finalBatch.update(
-                profileRef,
-                mapOf(
-                    "cashBalance" to UserProfile.INITIAL_VIRTUAL_BALANCE,
-                    "totalRealizedPnL" to 0.0,
-                    "totalFeesPaid" to 0.0,
-                    "updatedAt" to FieldValue.serverTimestamp()
+            dao.insertSnapshot(
+                PortfolioSnapshotEntity(
+                    id = "snap_reset_$now",
+                    totalValue = UserProfile.INITIAL_VIRTUAL_BALANCE,
+                    cashBalance = UserProfile.INITIAL_VIRTUAL_BALANCE,
+                    investedValue = 0.0,
+                    unrealizedPnL = 0.0,
+                    realizedPnL = 0.0,
+                    createdAtMillis = now
                 )
             )
-            finalBatch.set(
-                profileRef.collection("portfolio_snapshots").document("snap_reset_${System.currentTimeMillis()}"),
-                mapOf(
-                    "totalValue" to UserProfile.INITIAL_VIRTUAL_BALANCE,
-                    "cashBalance" to UserProfile.INITIAL_VIRTUAL_BALANCE,
-                    "investedValue" to 0.0,
-                    "unrealizedPnL" to 0.0,
-                    "realizedPnL" to 0.0,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            )
-            finalBatch.commit().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, profileRef.path)
-            Result.failure(e)
         }
     }
 
-    private fun logIfActiveUser(
-        userId: String,
-        error: Throwable,
-        opType: OperationType,
-        path: String
-    ) {
-        val fsError = generateSequence(error) { it.cause }
-            .filterIsInstance<FirebaseFirestoreException>()
-            .firstOrNull()
-        if (fsError == null && error is CancellationException) return
-        val toLog = fsError ?: error
-        if (auth.currentUser?.uid == userId) {
-            handleFirestoreError(toLog, opType, path)
+    private suspend inline fun <T> runSafe(crossinline block: suspend () -> T): Result<T> {
+        return try {
+            Result.success(block())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 }

@@ -530,7 +530,7 @@ fun PortfolioPerformanceChart(
         ) {
             val minVal = (points.minOrNull() ?: initialBalance).let { minOf(it, initialBalance) }
             val maxVal = (points.maxOrNull() ?: initialBalance).let { maxOf(it, initialBalance) }
-            val pad = ((maxVal - minVal) * 0.15).coerceAtLeast(250.0)
+            val pad = ((maxVal - minVal) * 0.15).coerceAtLeast((initialBalance * 0.04).coerceAtLeast(25.0))
             val low = minVal - pad
             val high = maxVal + pad
             val range = (high - low).coerceAtLeast(1.0)
@@ -540,7 +540,7 @@ fun PortfolioPerformanceChart(
                 return size.height - (norm * size.height * 0.88f) - size.height * 0.06f
             }
 
-            // Baseline $100k dashed line
+            // Baseline initial balance dashed line
             val baselineY = valToY(initialBalance)
             drawLine(
                 color = HairlineBorder,

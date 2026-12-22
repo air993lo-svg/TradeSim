@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.MarketDataRepository
 import com.example.data.PaperTradingEngine
 import com.example.data.TradingRepository
+import com.example.data.local.UserPreferencesDataStore
 import com.example.model.AlertCondition
 import com.example.model.AlertStatus
 import com.example.model.AllocationSlice
@@ -36,7 +37,6 @@ import com.example.model.WatchlistItem
 import com.example.util.Formatters
 import com.example.util.NasdaqMarketClock
 import com.example.util.NotificationHelper
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -90,9 +90,8 @@ enum class AppTab(val label: String) {
 class TradeSimViewModel(
     private val tradingRepo: TradingRepository,
     val marketRepo: MarketDataRepository,
-    val currentUserId: String,
-    private val userEmail: String,
-    private val userDisplayName: String,
+    private val preferencesDataStore: UserPreferencesDataStore,
+    val currentUserId: String = UserProfile.LOCAL_USER_ID,
     private val appContext: Context
 ) : ViewModel() {
 
@@ -152,7 +151,7 @@ class TradeSimViewModel(
     val lastSyncMillis: StateFlow<Long> = marketRepo.lastGlobalSyncMillis
     val isRefreshingPrices: StateFlow<Boolean> = marketRepo.isRefreshing
 
-    // Firestore reactive streams
+    // Room reactive streams (100% local & offline-ready)
     val profileState: StateFlow<DataUiState<UserProfile?>> = tradingRepo.observeProfile(currentUserId)
         .map<UserProfile?, DataUiState<UserProfile?>> { DataUiState.Success(it) }
         .catch { emitError(it, "Failed to load account profile") }
@@ -255,8 +254,14 @@ class TradeSimViewModel(
 
     init {
         viewModelScope.launch {
-            tradingRepo.ensureUserProfileInitialized(currentUserId, userEmail, userDisplayName)
-                .onFailure { _snackbarEvents.tryEmit(it.message ?: "Could not initialize virtual account") }
+            preferencesDataStore.settingsFlow.collect { settings ->
+                _notificationsEnabled.value = settings.notificationsEnabled &&
+                    NotificationHelper.hasNotificationPermission(appContext)
+            }
+        }
+        viewModelScope.launch {
+            tradingRepo.ensureUserProfileInitialized(currentUserId)
+                .onFailure { _snackbarEvents.tryEmit(it.message ?: "Could not initialize local virtual account") }
         }
         viewModelScope.launch {
             marketRepo.initializeDirectory(forceNetworkSync = false)
@@ -357,7 +362,7 @@ class TradeSimViewModel(
         if (now - lastSnapshotSavedMillis < SNAPSHOT_INTERVAL_MS) return
         val prof = (profileState.value as? DataUiState.Success)?.data ?: return
         val metrics = portfolioMetrics.value
-        if (prof.createdAt != null && metrics.totalValue > 0.0) {
+        if (prof.createdAtMillis > 0L && metrics.totalValue > 0.0) {
             lastSnapshotSavedMillis = now
             tradingRepo.recordPortfolioSnapshot(currentUserId, metrics)
         }
@@ -369,6 +374,17 @@ class TradeSimViewModel(
 
     fun setNotificationsEnabled(enabled: Boolean) {
         _notificationsEnabled.value = enabled
+        viewModelScope.launch { preferencesDataStore.setNotificationsEnabled(enabled) }
+    }
+
+    fun updateDisplayName(name: String) {
+        val clean = name.trim().ifBlank { UserProfile.DEFAULT_DISPLAY_NAME }.take(80)
+        viewModelScope.launch {
+            preferencesDataStore.setDisplayName(clean)
+            tradingRepo.updateDisplayName(currentUserId, clean)
+                .onSuccess { _snackbarEvents.tryEmit("Trader name updated to $clean") }
+                .onFailure { _snackbarEvents.tryEmit(it.message ?: "Failed to update name") }
+        }
     }
 
     fun selectHomeWatchlist(watchlistId: String?) {
@@ -443,6 +459,7 @@ class TradeSimViewModel(
 
     fun setTradeSymbol(symbol: String) {
         _tradeSymbol.value = symbol
+        viewModelScope.launch { preferencesDataStore.setLastTradeSymbol(symbol) }
         loadTradeMiniChart(symbol, _tradeChartState.value.timeframe)
         viewModelScope.launch { marketRepo.refreshSingleQuote(symbol) }
     }
@@ -456,11 +473,13 @@ class TradeSimViewModel(
     fun setDetailTimeframe(timeframe: ChartTimeframe) {
         val sym = _detailSymbol.value ?: return
         _chartState.value = _chartState.value.copy(timeframe = timeframe)
+        viewModelScope.launch { preferencesDataStore.setPreferredTimeframe(timeframe) }
         loadDetailChart(sym, timeframe, forceRefresh = true)
     }
 
     fun setDetailChartType(chartType: ChartType) {
         _chartState.value = _chartState.value.copy(chartType = chartType)
+        viewModelScope.launch { preferencesDataStore.setPreferredChartType(chartType) }
     }
 
     private fun loadDetailChart(
@@ -679,8 +698,12 @@ class TradeSimViewModel(
         viewModelScope.launch {
             try {
                 tradingRepo.resetVirtualAccount(currentUserId)
-                    .onSuccess { _snackbarEvents.tryEmit("Paper portfolio reset to $100,000.00 (account preserved)") }
-                    .onFailure { _snackbarEvents.tryEmit(it.message ?: "Failed to reset account") }
+                    .onSuccess {
+                        _snackbarEvents.tryEmit(
+                            "Paper portfolio reset to ${Formatters.formatCurrency(UserProfile.INITIAL_VIRTUAL_BALANCE)} USD (watchlists & alerts preserved)"
+                        )
+                    }
+                    .onFailure { _snackbarEvents.tryEmit(it.message ?: "Failed to reset portfolio") }
             } finally {
                 _isResettingAccount.value = false
             }
@@ -691,13 +714,9 @@ class TradeSimViewModel(
         error: Throwable,
         fallback: String
     ) {
-        val firestoreError = generateSequence(error) { it.cause }
-            .filterIsInstance<FirebaseFirestoreException>()
-            .firstOrNull()
-        if (firestoreError == null && error is CancellationException) throw error
-        val root = firestoreError ?: error
-        Log.w(TAG, fallback, root)
-        emit(DataUiState.Error(root.message ?: fallback))
+        if (error is CancellationException) throw error
+        Log.w(TAG, fallback, error)
+        emit(DataUiState.Error(error.message ?: fallback))
     }
 
     private companion object {

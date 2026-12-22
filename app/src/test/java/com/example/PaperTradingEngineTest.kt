@@ -34,7 +34,7 @@ class PaperTradingEngineTest {
     @Test
     fun fractionalBuyAndWeightedAverageCostAreExact() {
         val apple = seedAsset("AAPL")
-        val profile = UserProfile(userId = "u1", cashBalance = 100_000.0)
+        val profile = UserProfile(userId = "u1", cashBalance = UserProfile.INITIAL_VIRTUAL_BALANCE)
 
         val firstFill = PaperTradingEngine.computeFill(
             profile = profile,
@@ -45,7 +45,7 @@ class PaperTradingEngineTest {
             executionPrice = 200.0
         ).getOrThrow()
 
-        assertEquals(99_900.0, firstFill.newCashBalance, 1e-6)
+        assertEquals(2_900.0, firstFill.newCashBalance, 1e-6)
         assertEquals(0.5, firstFill.newPositionQty, 1e-6)
         assertEquals(200.0, firstFill.newAverageCost, 1e-6)
         assertEquals(0.0, firstFill.fee, 1e-6)
@@ -66,7 +66,7 @@ class PaperTradingEngineTest {
 
         assertEquals(2.0, secondFill.newPositionQty, 1e-6)
         assertEquals(230.0, secondFill.newAverageCost, 1e-6)
-        assertEquals(99_540.0, secondFill.newCashBalance, 1e-6)
+        assertEquals(2_540.0, secondFill.newCashBalance, 1e-6)
     }
 
     @Test
@@ -234,12 +234,12 @@ class PaperTradingEngineTest {
     fun orderValidationRejectsZeroAndNegativeInputsAndPreservesAccountState() {
         val aapl = seedAsset("AAPL")
         val existingAccount = UserProfile(
-            userId = "original-google-uid",
-            email = "trader@example.com",
+            userId = UserProfile.LOCAL_USER_ID,
+            email = "",
             displayName = "Original Trader",
-            cashBalance = 75_000.0,
-            totalRealizedPnL = 1_250.0,
-            totalFeesPaid = 12.5
+            cashBalance = 2_000.0,
+            totalRealizedPnL = 125.0,
+            totalFeesPaid = 1.5
         )
 
         val zeroQty = PaperTradingEngine.computeFill(existingAccount, null, aapl, OrderSide.BUY, 0.0, 200.0)
@@ -251,8 +251,8 @@ class PaperTradingEngineTest {
         val zeroPrice = PaperTradingEngine.computeFill(existingAccount, null, aapl, OrderSide.BUY, 1.0, 0.0)
         assertTrue(zeroPrice.isFailure)
 
-        // Portfolio calculation preserves existing UID, cash balance, realized PnL, and fees
-        val positions = listOf(Position(symbol = "AAPL", quantity = 100.0, averageCost = 200.0, totalCostBasis = 20_000.0))
+        // Portfolio calculation preserves existing account ID, cash balance, realized PnL, and fees
+        val positions = listOf(Position(symbol = "AAPL", quantity = 4.0, averageCost = 200.0, totalCostBasis = 800.0))
         val quotes = mapOf(
             "AAPL" to AssetQuote(
                 symbol = "AAPL",
@@ -270,13 +270,24 @@ class PaperTradingEngineTest {
             )
         )
         val metrics = PaperTradingEngine.calculatePortfolioMetrics(existingAccount, positions, quotes)
-        assertEquals(75_000.0, metrics.cashBalance, 1e-6)
-        assertEquals(25_000.0, metrics.investedValue, 1e-6)
-        assertEquals(100_000.0, metrics.totalValue, 1e-6)
-        assertEquals(5_000.0, metrics.unrealizedPnL, 1e-6)
-        assertEquals(500.0, metrics.dailyPnL, 1e-6)
-        assertEquals(1_250.0, metrics.realizedPnL, 1e-6)
-        assertEquals(12.5, metrics.totalFeesPaid, 1e-6)
+        assertEquals(2_000.0, metrics.cashBalance, 1e-6)
+        assertEquals(1_000.0, metrics.investedValue, 1e-6)
+        assertEquals(3_000.0, metrics.totalValue, 1e-6)
+        assertEquals(200.0, metrics.unrealizedPnL, 1e-6)
+        assertEquals(20.0, metrics.dailyPnL, 1e-6)
+        assertEquals(125.0, metrics.realizedPnL, 1e-6)
+        assertEquals(1.5, metrics.totalFeesPaid, 1e-6)
+    }
+
+    @Test
+    fun initialVirtualBalanceIsExactlyThreeThousandUsd() {
+        assertEquals(3_000.0, UserProfile.INITIAL_VIRTUAL_BALANCE, 1e-6)
+        val freshProfile = UserProfile()
+        assertEquals(3_000.0, freshProfile.cashBalance, 1e-6)
+        assertEquals(3_000.0, freshProfile.initialBalance, 1e-6)
+        val snapshot = com.example.model.PortfolioSnapshot()
+        assertEquals(3_000.0, snapshot.totalValue, 1e-6)
+        assertEquals(3_000.0, snapshot.cashBalance, 1e-6)
     }
 
     @Test

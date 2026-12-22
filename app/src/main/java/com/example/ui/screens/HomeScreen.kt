@@ -157,7 +157,7 @@ fun HomeScreen(
                         text = if (lastSyncMillis > 0L) {
                             "${directoryInfo.totalCount} Nasdaq listings • Synced ${Formatters.formatTimestamp(lastSyncMillis)}"
                         } else {
-                            "Syncing Nasdaq directory & delayed quotes…"
+                            "${directoryInfo.totalCount} Nasdaq listings • Offline / awaiting delayed quotes"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted,
@@ -249,7 +249,7 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${displayName.ifBlank { "Trader" }}'s Virtual Equity",
+                            text = "${displayName.ifBlank { "Trader" }}'s Virtual Equity (USD)",
                             style = MaterialTheme.typography.labelLarge,
                             color = TextSecondary
                         )
@@ -283,7 +283,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         MetricMiniCard(
-                            label = "Buying Power",
+                            label = "Buying Power (USD)",
                             value = Formatters.formatCurrency(metrics.cashBalance),
                             modifier = Modifier.weight(1f)
                         )

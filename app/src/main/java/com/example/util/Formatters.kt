@@ -73,6 +73,11 @@ object Formatters {
         return dateTimeFormat.format(date)
     }
 
+    fun formatDateTime(millis: Long): String {
+        if (millis <= 0L) return "Pending"
+        return dateTimeFormat.format(Date(millis))
+    }
+
     fun formatChartLabel(millis: Long, isIntraday: Boolean): String {
         return if (isIntraday) {
             SimpleDateFormat("HH:mm", Locale.US).format(Date(millis))
