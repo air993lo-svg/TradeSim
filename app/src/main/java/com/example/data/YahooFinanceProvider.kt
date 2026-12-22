@@ -1,19 +1,24 @@
 package com.example.data
 
 import android.util.Log
-import com.example.model.AssetCategory
 import com.example.model.AssetQuote
 import com.example.model.CandleStick
 import com.example.model.ChartTimeframe
 import com.example.model.DataStatus
 import com.example.model.MarketAsset
-import com.example.model.MarketSessionStatus
+import com.example.util.NasdaqMarketClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.net.URLEncoder
 
+/**
+ * Public Yahoo Finance chart v8 quote & historical candle provider for Nasdaq securities.
+ * NOTE: Yahoo Finance public REST endpoints are NOT guaranteed real-time.
+ * All quotes from this provider are strictly tagged DataStatus.DELAYED.
+ */
 class YahooFinanceProvider(
     private val client: OkHttpClient
 ) : MarketDataProvider {
@@ -21,14 +26,15 @@ class YahooFinanceProvider(
     override val providerName: String = "Yahoo Finance"
 
     override fun supports(asset: MarketAsset): Boolean =
-        asset.category != AssetCategory.CRYPTO
+        asset.exchange.equals("NASDAQ", ignoreCase = true)
 
     override suspend fun fetchQuote(asset: MarketAsset): AssetQuote? = withContext(Dispatchers.IO) {
         try {
-            val url = "https://query1.finance.yahoo.com/v8/finance/chart/${asset.yahooSymbol}?interval=5m&range=1d&includePrePost=false"
+            val encodedSymbol = URLEncoder.encode(asset.yahooSymbol, "UTF-8")
+            val url = "https://query1.finance.yahoo.com/v8/finance/chart/$encodedSymbol?interval=5m&range=1d&includePrePost=true"
             val request = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Android; Mobile; TradeSim/1.0)")
+                .header("User-Agent", "Mozilla/5.0 (Android; Mobile; TradeSim/2.0)")
                 .header("Accept", "application/json")
                 .build()
 
@@ -51,11 +57,12 @@ class YahooFinanceProvider(
         timeframe: ChartTimeframe
     ): List<CandleStick> = withContext(Dispatchers.IO) {
         try {
-            val url = "https://query1.finance.yahoo.com/v8/finance/chart/${asset.yahooSymbol}" +
+            val encodedSymbol = URLEncoder.encode(asset.yahooSymbol, "UTF-8")
+            val url = "https://query1.finance.yahoo.com/v8/finance/chart/$encodedSymbol" +
                 "?interval=${timeframe.yahooInterval}&range=${timeframe.yahooRange}&includePrePost=false"
             val request = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Android; Mobile; TradeSim/1.0)")
+                .header("User-Agent", "Mozilla/5.0 (Android; Mobile; TradeSim/2.0)")
                 .header("Accept", "application/json")
                 .build()
 
@@ -89,8 +96,7 @@ class YahooFinanceProvider(
         val changePercent = if (prevClose > 0.0) (change / prevClose) * 100.0 else 0.0
         val marketTimeSec = meta.optLong("regularMarketTime", System.currentTimeMillis() / 1000L)
 
-        val session = parseMarketSession(meta)
-
+        val session = NasdaqMarketClock.currentSession()
         val sparkline = extractCloses(result).takeLast(24)
 
         return AssetQuote(
@@ -103,31 +109,11 @@ class YahooFinanceProvider(
             dayLow = minOf(dayLow, price),
             volume = volume,
             provider = providerName,
-            dataStatus = if (session == MarketSessionStatus.OPEN) DataStatus.DELAYED else DataStatus.DELAYED,
+            dataStatus = DataStatus.DELAYED, // Honest badge: never claim Yahoo public REST is guaranteed real-time
             marketSession = session,
             lastUpdatedMillis = marketTimeSec * 1000L,
             sparkline = sparkline
         )
-    }
-
-    private fun parseMarketSession(meta: JSONObject): MarketSessionStatus {
-        val currentTradingPeriod = meta.optJSONObject("currentTradingPeriod")
-        val nowSec = System.currentTimeMillis() / 1000L
-        if (currentTradingPeriod != null) {
-            val regular = currentTradingPeriod.optJSONObject("regular")
-            val pre = currentTradingPeriod.optJSONObject("pre")
-            val post = currentTradingPeriod.optJSONObject("post")
-            if (regular != null && nowSec in regular.optLong("start")..regular.optLong("end")) {
-                return MarketSessionStatus.OPEN
-            }
-            if (pre != null && nowSec in pre.optLong("start")..pre.optLong("end")) {
-                return MarketSessionStatus.PRE_MARKET
-            }
-            if (post != null && nowSec in post.optLong("start")..post.optLong("end")) {
-                return MarketSessionStatus.AFTER_HOURS
-            }
-        }
-        return MarketSessionStatus.CLOSED
     }
 
     private fun extractCloses(result: JSONObject): List<Double> {

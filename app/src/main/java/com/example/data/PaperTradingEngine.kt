@@ -1,12 +1,20 @@
 package com.example.data
 
+import com.example.model.AlertCondition
+import com.example.model.AlertStatus
+import com.example.model.AllocationSlice
 import com.example.model.AssetQuote
 import com.example.model.MarketAsset
 import com.example.model.OrderSide
 import com.example.model.PortfolioMetrics
 import com.example.model.Position
+import com.example.model.PriceAlert
 import com.example.model.TradeOrder
+import com.example.model.TradingStats
+import com.example.model.TransactionRecord
 import com.example.model.UserProfile
+import java.math.BigDecimal
+import java.math.RoundingMode
 import kotlin.math.abs
 
 object PaperTradingEngine {
@@ -36,9 +44,17 @@ object PaperTradingEngine {
         val newTotalFeesPaid: Double
     )
 
+    fun roundMoney(value: Double): Double =
+        if (!value.isFinite()) 0.0
+        else BigDecimal.valueOf(value).setScale(4, RoundingMode.HALF_UP).toDouble()
+
+    fun roundQty(value: Double): Double =
+        if (!value.isFinite()) 0.0
+        else BigDecimal.valueOf(value).setScale(6, RoundingMode.HALF_UP).toDouble()
+
     fun calculateFee(asset: MarketAsset, grossAmount: Double): Double {
         if (grossAmount <= 0.0 || asset.feeRateBps <= 0.0) return 0.0
-        return grossAmount * (asset.feeRateBps / 10_000.0)
+        return roundMoney(grossAmount * (asset.feeRateBps / 10_000.0))
     }
 
     fun previewOrder(
@@ -49,29 +65,22 @@ object PaperTradingEngine {
         availableCash: Double,
         ownedQuantity: Double
     ): OrderPreview {
-        if (!quantity.isFinite() || quantity <= 0.0) {
+        val cleanQty = roundQty(quantity)
+        if (!cleanQty.isFinite() || cleanQty <= 0.0) {
             return OrderPreview(side, 0.0, executionPrice, 0.0, 0.0, 0.0, "Enter a quantity greater than 0")
         }
         if (!executionPrice.isFinite() || executionPrice <= 0.0) {
-            return OrderPreview(side, quantity, 0.0, 0.0, 0.0, 0.0, "Price is unavailable")
+            return OrderPreview(side, cleanQty, 0.0, 0.0, 0.0, 0.0, "Live quote unavailable — cannot price order yet")
         }
-        val gross = quantity * executionPrice
+        val gross = roundMoney(cleanQty * executionPrice)
         val fee = calculateFee(asset, gross)
-        val net = if (side == OrderSide.BUY) gross + fee else (gross - fee).coerceAtLeast(0.0)
+        val net = if (side == OrderSide.BUY) roundMoney(gross + fee) else roundMoney((gross - fee).coerceAtLeast(0.0))
 
         val error = when (side) {
-            OrderSide.BUY -> {
-                if (net > availableCash + EPSILON) {
-                    "Insufficient virtual cash"
-                } else null
-            }
-            OrderSide.SELL -> {
-                if (quantity > ownedQuantity + EPSILON) {
-                    "Insufficient shares owned"
-                } else null
-            }
+            OrderSide.BUY -> if (net > availableCash + EPSILON) "Insufficient virtual cash" else null
+            OrderSide.SELL -> if (cleanQty > ownedQuantity + EPSILON) "Insufficient shares owned" else null
         }
-        return OrderPreview(side, quantity, executionPrice, gross, fee, net, error)
+        return OrderPreview(side, cleanQty, executionPrice, gross, fee, net, error)
     }
 
     fun computeFill(
@@ -82,28 +91,29 @@ object PaperTradingEngine {
         quantity: Double,
         executionPrice: Double
     ): Result<FillComputation> {
-        if (!quantity.isFinite() || quantity <= 0.0) {
+        val cleanQty = roundQty(quantity)
+        if (!cleanQty.isFinite() || cleanQty <= 0.0) {
             return Result.failure(IllegalArgumentException("Quantity must be greater than zero."))
         }
         if (!executionPrice.isFinite() || executionPrice <= 0.0) {
             return Result.failure(IllegalArgumentException("Execution price must be greater than zero."))
         }
 
-        val gross = quantity * executionPrice
+        val gross = roundMoney(cleanQty * executionPrice)
         val fee = calculateFee(asset, gross)
         val currentQty = existingPosition?.quantity ?: 0.0
         val currentAvg = existingPosition?.averageCost ?: 0.0
 
         return when (side) {
             OrderSide.BUY -> {
-                val totalDebit = gross + fee
+                val totalDebit = roundMoney(gross + fee)
                 if (totalDebit > profile.cashBalance + EPSILON) {
                     return Result.failure(IllegalArgumentException("Insufficient virtual cash balance."))
                 }
-                val newQty = currentQty + quantity
-                val newBasis = (currentQty * currentAvg) + gross
-                val newAvg = if (newQty > 0.0) newBasis / newQty else 0.0
-                val newCash = (profile.cashBalance - totalDebit).coerceAtLeast(0.0)
+                val newQty = roundQty(currentQty + cleanQty)
+                val newBasis = roundMoney((currentQty * currentAvg) + gross)
+                val newAvg = if (newQty > 0.0) roundMoney(newBasis / newQty) else 0.0
+                val newCash = roundMoney((profile.cashBalance - totalDebit).coerceAtLeast(0.0))
 
                 Result.success(
                     FillComputation(
@@ -115,27 +125,27 @@ object PaperTradingEngine {
                         fee = fee,
                         netAmount = totalDebit,
                         realizedPnLDelta = 0.0,
-                        newTotalRealizedPnL = profile.totalRealizedPnL,
-                        newTotalFeesPaid = profile.totalFeesPaid + fee
+                        newTotalRealizedPnL = roundMoney(profile.totalRealizedPnL),
+                        newTotalFeesPaid = roundMoney(profile.totalFeesPaid + fee)
                     )
                 )
             }
 
             OrderSide.SELL -> {
-                if (quantity > currentQty + EPSILON) {
+                if (cleanQty > currentQty + EPSILON) {
                     return Result.failure(IllegalArgumentException("Insufficient position quantity to sell."))
                 }
-                val sellQty = minOf(quantity, currentQty)
-                val proceedsNet = (gross - fee).coerceAtLeast(0.0)
-                val costSold = sellQty * currentAvg
-                val realizedDelta = (gross - costSold) - fee
-                val remainingQty = (currentQty - sellQty).let { if (abs(it) < 1e-7) 0.0 else it }
-                val remainingBasis = if (remainingQty == 0.0) 0.0 else remainingQty * currentAvg
+                val sellQty = minOf(cleanQty, currentQty)
+                val proceedsNet = roundMoney((gross - fee).coerceAtLeast(0.0))
+                val costSold = roundMoney(sellQty * currentAvg)
+                val realizedDelta = roundMoney((gross - costSold) - fee)
+                val remainingQty = roundQty(currentQty - sellQty).let { if (abs(it) < 1e-6) 0.0 else it }
+                val remainingBasis = if (remainingQty == 0.0) 0.0 else roundMoney(remainingQty * currentAvg)
                 val remainingAvg = if (remainingQty == 0.0) 0.0 else currentAvg
 
                 Result.success(
                     FillComputation(
-                        newCashBalance = profile.cashBalance + proceedsNet,
+                        newCashBalance = roundMoney(profile.cashBalance + proceedsNet),
                         newPositionQty = remainingQty,
                         newAverageCost = remainingAvg,
                         newTotalCostBasis = remainingBasis,
@@ -143,8 +153,8 @@ object PaperTradingEngine {
                         fee = fee,
                         netAmount = proceedsNet,
                         realizedPnLDelta = realizedDelta,
-                        newTotalRealizedPnL = profile.totalRealizedPnL + realizedDelta,
-                        newTotalFeesPaid = profile.totalFeesPaid + fee
+                        newTotalRealizedPnL = roundMoney(profile.totalRealizedPnL + realizedDelta),
+                        newTotalFeesPaid = roundMoney(profile.totalFeesPaid + fee)
                     )
                 )
             }
@@ -158,6 +168,15 @@ object PaperTradingEngine {
         return when (order.orderSide()) {
             OrderSide.BUY -> currentPrice <= limit
             OrderSide.SELL -> currentPrice >= limit
+        }
+    }
+
+    fun shouldTriggerPriceAlert(alert: PriceAlert, currentPrice: Double): Boolean {
+        if (alert.alertStatus() != AlertStatus.ACTIVE) return false
+        if (!currentPrice.isFinite() || currentPrice <= 0.0 || alert.targetPrice <= 0.0) return false
+        return when (alert.alertCondition()) {
+            AlertCondition.ABOVE -> currentPrice >= alert.targetPrice
+            AlertCondition.BELOW -> currentPrice <= alert.targetPrice
         }
     }
 
@@ -184,22 +203,101 @@ object PaperTradingEngine {
             dailyPnL += pos.quantity * (currentPrice - prevClose)
         }
 
-        val totalValue = cash + invested
-        val unrealized = invested - costBasis
-        val totalReturn = totalValue - initial
+        val totalValue = roundMoney(cash + invested)
+        val unrealized = roundMoney(invested - costBasis)
+        val totalReturn = roundMoney(totalValue - initial)
         val totalReturnPct = if (initial > 0.0) (totalReturn / initial) * 100.0 else 0.0
 
         return PortfolioMetrics(
             totalValue = totalValue,
-            cashBalance = cash,
-            investedValue = invested,
-            costBasis = costBasis,
+            cashBalance = roundMoney(cash),
+            investedValue = roundMoney(invested),
+            costBasis = roundMoney(costBasis),
             unrealizedPnL = unrealized,
-            dailyPnL = dailyPnL,
-            realizedPnL = realized,
+            dailyPnL = roundMoney(dailyPnL),
+            realizedPnL = roundMoney(realized),
             totalReturnPnL = totalReturn,
             totalReturnPercent = totalReturnPct,
-            totalFeesPaid = fees
+            totalFeesPaid = roundMoney(fees)
         )
+    }
+
+    fun calculateTradingStats(
+        transactions: List<TransactionRecord>,
+        positions: List<Position>,
+        quotes: Map<String, AssetQuote>
+    ): TradingStats {
+        val buys = transactions.count { it.orderSide() == OrderSide.BUY }
+        val sells = transactions.filter { it.orderSide() == OrderSide.SELL }
+        val winning = sells.count { it.realizedPnL > EPSILON }
+        val losing = sells.count { it.realizedPnL < -EPSILON }
+        val closedTotal = winning + losing
+        val winRate = if (closedTotal > 0) (winning.toDouble() / closedTotal) * 100.0 else 0.0
+        val avgPnL = if (sells.isNotEmpty()) sells.sumOf { it.realizedPnL } / sells.size else 0.0
+        val totalFees = transactions.sumOf { it.fee }
+
+        // Combined per-symbol PnL (realized + unrealized)
+        val pnlBySymbol = mutableMapOf<String, Double>()
+        for (tx in sells) {
+            pnlBySymbol[tx.symbol] = (pnlBySymbol[tx.symbol] ?: 0.0) + tx.realizedPnL
+        }
+        for (pos in positions) {
+            val price = quotes[pos.symbol]?.price ?: pos.averageCost
+            val unrealized = (price - pos.averageCost) * pos.quantity
+            pnlBySymbol[pos.symbol] = (pnlBySymbol[pos.symbol] ?: 0.0) + unrealized
+        }
+
+        val best = pnlBySymbol.maxByOrNull { it.value }
+        val worst = pnlBySymbol.minByOrNull { it.value }
+
+        return TradingStats(
+            totalTrades = transactions.size,
+            buyCount = buys,
+            sellCount = sells.size,
+            winningTrades = winning,
+            losingTrades = losing,
+            winRatePercent = winRate,
+            averagePnLPerTrade = roundMoney(avgPnL),
+            bestSymbol = best?.key,
+            bestPnL = roundMoney(best?.value ?: 0.0),
+            worstSymbol = worst?.key,
+            worstPnL = roundMoney(worst?.value ?: 0.0),
+            totalFeesPaid = roundMoney(totalFees)
+        )
+    }
+
+    fun calculateAllocation(
+        cashBalance: Double,
+        positions: List<Position>,
+        quotes: Map<String, AssetQuote>
+    ): List<AllocationSlice> {
+        val rawSlices = mutableListOf<Pair<String, Double>>()
+        for (pos in positions) {
+            val price = quotes[pos.symbol]?.price ?: pos.averageCost
+            val mktVal = (pos.quantity * price).coerceAtLeast(0.0)
+            if (mktVal > 0.01) rawSlices.add(pos.symbol to mktVal)
+        }
+        rawSlices.sortByDescending { it.second }
+        val total = (cashBalance.coerceAtLeast(0.0) + rawSlices.sumOf { it.second }).coerceAtLeast(0.01)
+
+        val out = mutableListOf<AllocationSlice>()
+        for ((sym, value) in rawSlices.take(6)) {
+            out.add(AllocationSlice(label = sym, value = value, percent = (value / total) * 100.0))
+        }
+        if (rawSlices.size > 6) {
+            val otherVal = rawSlices.drop(6).sumOf { it.second }
+            out.add(AllocationSlice(label = "Other", value = otherVal, percent = (otherVal / total) * 100.0))
+        }
+        if (cashBalance > 0.01 || out.isEmpty()) {
+            out.add(
+                AllocationSlice(
+                    label = "Cash",
+                    value = cashBalance.coerceAtLeast(0.0),
+                    percent = (cashBalance.coerceAtLeast(0.0) / total) * 100.0,
+                    isCash = true
+                )
+            )
+        }
+        return out
     }
 }

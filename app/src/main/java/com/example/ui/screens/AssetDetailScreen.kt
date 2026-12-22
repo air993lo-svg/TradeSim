@@ -24,26 +24,42 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.AlertCondition
 import com.example.model.AssetQuote
 import com.example.model.ChartTimeframe
 import com.example.model.ChartType
+import com.example.model.CustomWatchlist
 import com.example.model.DataStatus
 import com.example.model.MarketAsset
 import com.example.model.OrderSide
@@ -51,7 +67,9 @@ import com.example.model.Position
 import com.example.ui.components.ChangePill
 import com.example.ui.components.DataStatusBadge
 import com.example.ui.components.InteractiveMarketChart
+import com.example.ui.components.NasdaqTierBadge
 import com.example.ui.components.TradingViewEmbedChart
+import com.example.ui.theme.AccentBlue
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.BearRed
 import com.example.ui.theme.BullEmerald
@@ -75,18 +93,26 @@ fun AssetDetailScreen(
     position: Position?,
     chartState: ChartState,
     isWatchlisted: Boolean,
+    customWatchlists: List<CustomWatchlist>,
     onBack: () -> Unit,
     onToggleWatchlist: () -> Unit,
+    onToggleInCustomWatchlist: (CustomWatchlist, String) -> Unit,
+    onCreateCustomWatchlist: (String) -> Unit,
+    onCreatePriceAlert: (Double, AlertCondition) -> Unit,
     onTimeframeChange: (ChartTimeframe) -> Unit,
     onChartTypeChange: (ChartType) -> Unit,
     onTrade: (OrderSide) -> Unit
 ) {
     BackHandler { onBack() }
 
-    val price = quote?.price ?: asset.referencePrice
+    val hasQuote = quote != null && quote.price > 0.0
+    val price = quote?.price ?: 0.0
     val change = quote?.change ?: 0.0
     val changePct = quote?.changePercent ?: 0.0
     val isPos = changePct >= 0.0
+
+    var showAlertDialog by remember { mutableStateOf(false) }
+    var showWatchlistDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -98,7 +124,7 @@ fun AssetDetailScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 4.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
@@ -108,15 +134,40 @@ fun AssetDetailScreen(
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
             }
             Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
                     Text(asset.symbol, style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                    NasdaqTierBadge(tier = asset.marketTier)
                     DataStatusBadge(status = quote?.dataStatus ?: DataStatus.REFERENCE)
                 }
                 Text(
-                    "${asset.name} • ${asset.exchange} • ${quote?.marketSession?.label ?: "Closed"}",
+                    "${asset.name} • ${asset.exchange}",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = { showAlertDialog = true },
+                modifier = Modifier.testTag("detail_alert_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.NotificationsNone,
+                    contentDescription = "Set price alert for ${asset.symbol}",
+                    tint = AccentBlue
+                )
+            }
+            IconButton(
+                onClick = { showWatchlistDialog = true },
+                modifier = Modifier.testTag("detail_custom_watchlist_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.BookmarkAdd,
+                    contentDescription = "Add ${asset.symbol} to custom watchlist",
+                    tint = TextSecondary
                 )
             }
             IconButton(
@@ -125,7 +176,7 @@ fun AssetDetailScreen(
             ) {
                 Icon(
                     imageVector = if (isWatchlisted) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                    contentDescription = "Toggle watchlist",
+                    contentDescription = if (isWatchlisted) "Remove ${asset.symbol} from starred" else "Star ${asset.symbol}",
                     tint = if (isWatchlisted) WarningAmber else TextSecondary
                 )
             }
@@ -139,35 +190,45 @@ fun AssetDetailScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Live Price Header
+            // Quote Header
             item {
                 Column {
                     Text(
-                        text = Formatters.formatPrice(price),
+                        text = if (hasQuote) Formatters.formatPrice(price) else "—",
                         style = monoStyle(34f, FontWeight.Bold, -0.8f),
-                        color = TextPrimary
+                        color = if (hasQuote) TextPrimary else TextMuted
                     )
                     Spacer(modifier = Modifier.height(4.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    if (hasQuote) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = Formatters.formatSignedCurrency(change),
+                                style = monoStyle(13.5f, FontWeight.SemiBold),
+                                color = if (isPos) BullEmerald else BearRed
+                            )
+                            ChangePill(changePercent = changePct)
+                            Text(
+                                text = "${quote!!.provider} • ${Formatters.formatTimestamp(quote.lastUpdatedMillis)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else {
                         Text(
-                            text = Formatters.formatSignedCurrency(change),
-                            style = monoStyle(13.5f, FontWeight.SemiBold),
-                            color = if (isPos) BullEmerald else BearRed
-                        )
-                        ChangePill(changePercent = changePct)
-                        Text(
-                            text = "${quote?.provider ?: "Reference"} • ${Formatters.formatTimestamp(quote?.lastUpdatedMillis ?: 0L)}",
+                            text = "Quote unavailable or loading from Yahoo Finance delayed feed.",
                             style = MaterialTheme.typography.labelSmall,
-                            color = TextMuted
+                            color = WarningAmber
                         )
                     }
                 }
             }
 
-            // Chart Type Selector (Candles / Line / Area / TV Widget)
+            // Chart Type Selector
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(ChartType.entries) { type ->
@@ -218,9 +279,9 @@ fun AssetDetailScreen(
                                 .height(310.dp)
                         )
                     } else {
-                        if (chartState.isOfflineFallback) {
+                        if (chartState.isUnavailable && !chartState.isLoading) {
                             Text(
-                                text = "Offline Preview — Connect to internet for real OHLCV candles",
+                                text = "Historical candles unavailable — no synthetic data generated",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = WarningAmber,
                                 modifier = Modifier.padding(bottom = 4.dp)
@@ -238,6 +299,7 @@ fun AssetDetailScreen(
                             chartType = chartState.chartType,
                             timeframe = chartState.timeframe,
                             isLoading = chartState.isLoading,
+                            isUnavailable = chartState.isUnavailable,
                             showOhlcHeader = true,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -247,7 +309,7 @@ fun AssetDetailScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // All 9 Requested Timeframes: 1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w, 1M
+                    // 9 Timeframes
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(ChartTimeframe.entries) { tf ->
                             val selected = chartState.timeframe == tf
@@ -273,10 +335,11 @@ fun AssetDetailScreen(
                 }
             }
 
-            // Your Position Card (if owned)
+            // Your Position Card
             if (position != null) {
                 item {
-                    val mktValue = position.quantity * price
+                    val evalPrice = if (hasQuote) price else position.averageCost
+                    val mktValue = position.quantity * evalPrice
                     val pnl = mktValue - (position.quantity * position.averageCost)
                     val pnlPct = if (position.totalCostBasis > 0) (pnl / position.totalCostBasis) * 100.0 else 0.0
                     Column(
@@ -295,15 +358,19 @@ fun AssetDetailScreen(
                             DetailStat("Market Value", Formatters.formatCurrency(mktValue))
                         }
                         Text(
-                            text = "Unrealized P&L: ${Formatters.formatSignedCurrency(pnl)} (${Formatters.formatPercent(pnlPct)})",
+                            text = if (hasQuote) {
+                                "Unrealized P&L: ${Formatters.formatSignedCurrency(pnl)} (${Formatters.formatPercent(pnlPct)})"
+                            } else {
+                                "Unrealized P&L waiting for latest quote"
+                            },
                             style = monoStyle(12.5f, FontWeight.SemiBold),
-                            color = if (pnl >= 0) BullEmerald else BearRed
+                            color = if (!hasQuote) TextMuted else if (pnl >= 0) BullEmerald else BearRed
                         )
                     }
                 }
             }
 
-            // Market Stats Grid
+            // Official Nasdaq Listing Metadata
             item {
                 Column(
                     modifier = Modifier
@@ -314,16 +381,21 @@ fun AssetDetailScreen(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Market Statistics", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    Text("Market & Nasdaq Listing Details", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        DetailStat("Day High", Formatters.formatPrice(quote?.dayHigh ?: price))
-                        DetailStat("Day Low", Formatters.formatPrice(quote?.dayLow ?: price))
-                        DetailStat("Prev Close", Formatters.formatPrice(quote?.previousClose ?: price))
+                        DetailStat("Day High", if (hasQuote) Formatters.formatPrice(quote!!.dayHigh) else "—")
+                        DetailStat("Day Low", if (hasQuote) Formatters.formatPrice(quote!!.dayLow) else "—")
+                        DetailStat("Prev Close", if (hasQuote) Formatters.formatPrice(quote!!.previousClose) else "—")
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        DetailStat("Volume", Formatters.formatVolume(quote?.volume ?: 0.0))
+                        DetailStat("Volume", if (hasQuote) Formatters.formatVolume(quote!!.volume) else "—")
                         DetailStat("Category", asset.category.label)
-                        DetailStat("Sim Fee", if (asset.feeRateBps == 0.0) "0.00%" else "0.10%")
+                        DetailStat("Round Lot", "${asset.roundLotSize}")
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        DetailStat("Nasdaq Tier", asset.marketTier.label)
+                        DetailStat("Fin. Status", asset.financialStatusLabel())
+                        DetailStat("ETF Flag", if (asset.isEtf) "Yes (ETF)" else "No")
                     }
                 }
             }
@@ -340,7 +412,13 @@ fun AssetDetailScreen(
                 ) {
                     Text("About ${asset.name}", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text(asset.description, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                    Text(
+                        text = asset.description.ifBlank {
+                            "Official ${asset.exchange} ${asset.marketTier.label} listing imported from the Nasdaq Trader Symbol Directory."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary
+                    )
                 }
             }
         }
@@ -378,6 +456,131 @@ fun AssetDetailScreen(
                 Text("SELL ${asset.symbol}", fontWeight = FontWeight.Bold)
             }
         }
+    }
+
+    if (showAlertDialog) {
+        var condition by remember { mutableStateOf(AlertCondition.ABOVE) }
+        var priceText by remember { mutableStateOf(if (hasQuote) String.format(java.util.Locale.US, "%.2f", price) else "") }
+
+        AlertDialog(
+            onDismissRequest = { showAlertDialog = false },
+            containerColor = SlateSurface,
+            title = { Text("Set Price Alert: ${asset.symbol}", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = condition == AlertCondition.ABOVE,
+                            onClick = { condition = AlertCondition.ABOVE },
+                            label = { Text("Above") }
+                        )
+                        FilterChip(
+                            selected = condition == AlertCondition.BELOW,
+                            onClick = { condition = AlertCondition.BELOW },
+                            label = { Text("Below") }
+                        )
+                    }
+                    OutlinedTextField(
+                        value = priceText,
+                        onValueChange = { priceText = it.filter { c -> c.isDigit() || c == '.' } },
+                        label = { Text("Target Price (USD)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = if (hasQuote) "Current delayed quote: ${Formatters.formatPrice(price)}"
+                        else "Alerts trigger automatically once quotes load and match.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val target = priceText.toDoubleOrNull()
+                        if (target != null && target > 0.0) {
+                            onCreatePriceAlert(target, condition)
+                            showAlertDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BullEmerald, contentColor = TextOnAccent)
+                ) {
+                    Text("Save Alert", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAlertDialog = false }) { Text("Cancel", color = TextSecondary) }
+            }
+        )
+    }
+
+    if (showWatchlistDialog) {
+        var newListName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showWatchlistDialog = false },
+            containerColor = SlateSurface,
+            title = { Text("Add ${asset.symbol} to Watchlist", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (customWatchlists.isEmpty()) {
+                        Text(
+                            "Create your first custom Nasdaq watchlist below.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    } else {
+                        customWatchlists.forEach { wl ->
+                            val inList = wl.symbols.any { it.equals(asset.symbol, ignoreCase = true) }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onToggleInCustomWatchlist(wl, asset.symbol) }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = inList,
+                                    onCheckedChange = { onToggleInCustomWatchlist(wl, asset.symbol) }
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Column {
+                                    Text(wl.name, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                                    Text("${wl.symbols.size} symbols", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = newListName,
+                        onValueChange = { newListName = it.take(40) },
+                        label = { Text("New Watchlist Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            if (newListName.isNotBlank()) {
+                                onCreateCustomWatchlist(newListName.trim())
+                                newListName = ""
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentBlue, contentColor = TextPrimary),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Create Watchlist")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showWatchlistDialog = false }) {
+                    Text("Done", color = BullEmerald, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }
 

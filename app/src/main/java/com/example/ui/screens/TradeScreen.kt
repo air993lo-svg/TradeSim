@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,11 +24,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,7 +37,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.PaperTradingEngine
 import com.example.model.AssetQuote
@@ -54,7 +58,7 @@ import com.example.model.ChartTimeframe
 import com.example.model.ChartType
 import com.example.model.DataStatus
 import com.example.model.MarketAsset
-import com.example.model.MarketCatalog
+import com.example.model.NasdaqFallbackSeed
 import com.example.model.OrderSide
 import com.example.model.OrderType
 import com.example.model.Position
@@ -64,12 +68,11 @@ import com.example.ui.components.AssetLogoAvatar
 import com.example.ui.components.ChangePill
 import com.example.ui.components.DataStatusBadge
 import com.example.ui.components.InteractiveMarketChart
+import com.example.ui.components.NasdaqTierBadge
 import com.example.ui.components.PaperSimPill
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.BearRed
-import com.example.ui.theme.BearRedSoft
 import com.example.ui.theme.BullEmerald
-import com.example.ui.theme.BullEmeraldSoft
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.ObsidianCanvas
 import com.example.ui.theme.SlateElevated
@@ -87,6 +90,7 @@ import com.example.viewmodel.ChartState
 fun TradeScreen(
     selectedSymbol: String,
     selectedSide: OrderSide,
+    allAssets: List<MarketAsset>,
     quotes: Map<String, AssetQuote>,
     profile: UserProfile?,
     positions: List<Position>,
@@ -99,19 +103,28 @@ fun TradeScreen(
     onSubmitOrder: (MarketAsset, OrderSide, OrderType, Double, Double?) -> Unit,
     onCancelOrder: (String) -> Unit
 ) {
-    val asset = MarketCatalog.findBySymbol(selectedSymbol) ?: MarketCatalog.defaultAssets.first()
+    val asset = remember(selectedSymbol, allAssets) {
+        allAssets.firstOrNull { it.symbol.equals(selectedSymbol, ignoreCase = true) }
+            ?: NasdaqFallbackSeed.assets.first()
+    }
     val quote = quotes[asset.symbol]
-    val livePrice = quote?.price ?: asset.referencePrice
+    val hasQuote = quote != null && quote.price > 0.0
+    val livePrice = quote?.price ?: 0.0
     val availableCash = profile?.cashBalance ?: UserProfile.INITIAL_VIRTUAL_BALANCE
     val ownedQty = positions.firstOrNull { it.symbol.equals(asset.symbol, ignoreCase = true) }?.quantity ?: 0.0
 
     var orderType by remember { mutableStateOf(OrderType.MARKET) }
     var useDollarAmount by remember { mutableStateOf(false) }
-    var quantityInput by remember(selectedSymbol) { mutableStateOf("0.5") }
-    var limitPriceInput by remember(selectedSymbol) {
-        mutableStateOf(String.format(java.util.Locale.US, "%.2f", livePrice))
+    var quantityInput by remember(selectedSymbol) { mutableStateOf("1") }
+    var limitPriceInput by remember(selectedSymbol) { mutableStateOf("") }
+    var showPickerDialog by remember { mutableStateOf(false) }
+
+    // Seed limit price input once a valid quote arrives for the selected symbol
+    LaunchedEffect(selectedSymbol, livePrice) {
+        if (limitPriceInput.isBlank() && livePrice > 0.0) {
+            limitPriceInput = String.format(java.util.Locale.US, "%.2f", livePrice)
+        }
     }
-    var assetMenuExpanded by remember { mutableStateOf(false) }
 
     val parsedInput = quantityInput.toDoubleOrNull() ?: 0.0
     val effectiveLimitPrice = if (orderType == OrderType.LIMIT) {
@@ -131,6 +144,10 @@ fun TradeScreen(
         ownedQuantity = ownedQty
     )
 
+    val canSubmit = !isSubmitting &&
+        preview.validationError == null &&
+        (orderType == OrderType.LIMIT || hasQuote)
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -138,7 +155,7 @@ fun TradeScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Top Header + Paper Sim Badge
+        // Header
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -150,78 +167,67 @@ fun TradeScreen(
             }
         }
 
-        // Asset Switcher Card
+        // Asset Switcher Card (opens searchable dialog)
         item {
-            Box {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(SlateSurface)
-                        .border(1.dp, HairlineBorder, RoundedCornerShape(16.dp))
-                        .clickable { assetMenuExpanded = true }
-                        .padding(14.dp)
-                        .testTag("trade_asset_selector"),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AssetLogoAvatar(symbol = asset.symbol, category = asset.category)
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(asset.symbol, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = TextPrimary)
-                            Icon(Icons.Filled.ArrowDropDown, contentDescription = "Switch asset", tint = TextSecondary, modifier = Modifier.size(20.dp))
-                            DataStatusBadge(status = quote?.dataStatus ?: DataStatus.REFERENCE)
-                        }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(SlateSurface)
+                    .border(1.dp, HairlineBorder, RoundedCornerShape(16.dp))
+                    .clickable { showPickerDialog = true }
+                    .padding(14.dp)
+                    .testTag("trade_asset_selector"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AssetLogoAvatar(symbol = asset.symbol, category = asset.category)
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
                         Text(
-                            text = "${asset.name} • ${quote?.provider ?: "Reference"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
-                            maxLines = 1
+                            asset.symbol,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = TextPrimary
                         )
+                        NasdaqTierBadge(tier = asset.marketTier)
+                        Icon(
+                            Icons.Filled.ArrowDropDown,
+                            contentDescription = "Search Nasdaq securities",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        DataStatusBadge(status = quote?.dataStatus ?: DataStatus.REFERENCE)
                     }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(Formatters.formatPrice(livePrice), style = monoStyle(16f, FontWeight.Bold), color = TextPrimary)
-                        ChangePill(changePercent = quote?.changePercent ?: 0.0)
-                    }
-                    IconButton(onClick = { onOpenDetail(asset.symbol) }) {
-                        Icon(Icons.Filled.OpenInFull, contentDescription = "Full chart", tint = AccentCyan, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = "${asset.name} • ${asset.exchange}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = if (hasQuote) Formatters.formatPrice(livePrice) else "—",
+                        style = monoStyle(16f, FontWeight.Bold),
+                        color = if (hasQuote) TextPrimary else TextMuted
+                    )
+                    if (hasQuote) {
+                        ChangePill(changePercent = quote!!.changePercent)
+                    } else {
+                        Text("Loading quote", style = monoStyle(9.5f), color = TextMuted)
                     }
                 }
-
-                DropdownMenu(
-                    expanded = assetMenuExpanded,
-                    onDismissRequest = { assetMenuExpanded = false },
-                    modifier = Modifier
-                        .background(SlateElevated)
-                        .height(320.dp)
-                ) {
-                    MarketCatalog.defaultAssets.forEach { itemAsset ->
-                        val itemPrice = quotes[itemAsset.symbol]?.price ?: itemAsset.referencePrice
-                        DropdownMenuItem(
-                            text = {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text("${itemAsset.symbol}  ${itemAsset.name}", color = TextPrimary, maxLines = 1)
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Text(Formatters.formatPrice(itemPrice), style = monoStyle(12f), color = TextSecondary)
-                                }
-                            },
-                            onClick = {
-                                assetMenuExpanded = false
-                                onSelectSymbol(itemAsset.symbol)
-                            }
-                        )
-                    }
+                IconButton(onClick = { onOpenDetail(asset.symbol) }) {
+                    Icon(Icons.Filled.OpenInFull, contentDescription = "Full chart", tint = AccentCyan, modifier = Modifier.size(18.dp))
                 }
             }
         }
 
-        // Compact Live Preview Chart
+        // Compact Preview Chart
         item {
             Column(
                 modifier = Modifier
@@ -231,9 +237,9 @@ fun TradeScreen(
                     .border(1.dp, HairlineBorder.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
                     .padding(10.dp)
             ) {
-                if (chartState.isOfflineFallback) {
+                if (chartState.isUnavailable && !chartState.isLoading) {
                     Text(
-                        text = "Offline preview curve — reconnect for live candles",
+                        text = "Historical chart unavailable — no synthetic candles generated",
                         style = MaterialTheme.typography.labelSmall,
                         color = WarningAmber,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
@@ -244,6 +250,7 @@ fun TradeScreen(
                     chartType = ChartType.AREA,
                     timeframe = ChartTimeframe.D1,
                     isLoading = chartState.isLoading,
+                    isUnavailable = chartState.isUnavailable,
                     showOhlcHeader = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -301,7 +308,7 @@ fun TradeScreen(
                         OutlinedButton(
                             onClick = {
                                 orderType = type
-                                if (type == OrderType.LIMIT) {
+                                if (type == OrderType.LIMIT && livePrice > 0.0) {
                                     limitPriceInput = String.format(java.util.Locale.US, "%.2f", livePrice)
                                 }
                             },
@@ -327,7 +334,7 @@ fun TradeScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (useDollarAmount) "Amount (USD)" else "Quantity (Shares/Units)",
+                        text = if (useDollarAmount) "Amount (USD)" else "Quantity (Shares)",
                         style = MaterialTheme.typography.labelLarge,
                         color = TextSecondary
                     )
@@ -339,7 +346,7 @@ fun TradeScreen(
                             .clip(RoundedCornerShape(8.dp))
                             .clickable {
                                 useDollarAmount = !useDollarAmount
-                                quantityInput = if (useDollarAmount) "500" else "0.5"
+                                quantityInput = if (useDollarAmount) "500" else "1"
                             }
                             .padding(horizontal = 8.dp, vertical = 12.dp)
                     )
@@ -373,15 +380,11 @@ fun TradeScreen(
                 // Fractional preset chips
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!useDollarAmount) {
-                        val presets = listOf("0.1", "0.25", "0.5", "1", "1.75", "5")
-                        items(presets) { p ->
-                            PresetChip(label = p, onClick = { quantityInput = p })
-                        }
+                        val presets = listOf("0.1", "0.25", "0.5", "1", "5", "10")
+                        items(presets) { p -> PresetChip(label = p, onClick = { quantityInput = p }) }
                     } else {
                         val usdPresets = listOf("100", "500", "1000", "5000", "10000")
-                        items(usdPresets) { p ->
-                            PresetChip(label = "$$p", onClick = { quantityInput = p })
-                        }
+                        items(usdPresets) { p -> PresetChip(label = "$$p", onClick = { quantityInput = p }) }
                     }
                     if (selectedSide == OrderSide.SELL && ownedQty > 0.0) {
                         item {
@@ -431,14 +434,11 @@ fun TradeScreen(
                     SummaryRow("Shares Owned", "${Formatters.formatQuantity(ownedQty)} ${asset.symbol}")
                     SummaryRow(
                         if (orderType == OrderType.MARKET) "Est. Fill Price" else "Target Limit Price",
-                        Formatters.formatPrice(effectiveLimitPrice)
+                        if (effectiveLimitPrice > 0.0) Formatters.formatPrice(effectiveLimitPrice) else "—"
                     )
+                    SummaryRow("Est. Shares", Formatters.formatQuantity(calculatedQty))
                     SummaryRow(
-                        "Est. Shares",
-                        Formatters.formatQuantity(calculatedQty)
-                    )
-                    SummaryRow(
-                        "Est. Trading Fee (${if (asset.feeRateBps == 0.0) "0%" else "0.10%"})",
+                        "Est. Trading Fee (${if (asset.feeRateBps == 0.0) "0%" else "${asset.feeRateBps / 100.0}%"})",
                         Formatters.formatCurrency(preview.fee)
                     )
                     SummaryRow(
@@ -448,12 +448,20 @@ fun TradeScreen(
                     )
                 }
 
-                preview.validationError?.let { err ->
+                if (orderType == OrderType.MARKET && !hasQuote) {
                     Text(
-                        text = err,
+                        text = "Waiting for valid Yahoo Finance quote for ${asset.symbol} before executing a market order.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = BearRed
+                        color = WarningAmber
                     )
+                } else {
+                    preview.validationError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = BearRed
+                        )
+                    }
                 }
 
                 Button(
@@ -466,7 +474,7 @@ fun TradeScreen(
                             if (orderType == OrderType.LIMIT) effectiveLimitPrice else null
                         )
                     },
-                    enabled = !isSubmitting && preview.validationError == null,
+                    enabled = canSubmit,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (selectedSide == OrderSide.BUY) BullEmerald else BearRed,
@@ -507,6 +515,101 @@ fun TradeScreen(
 
         item { Spacer(modifier = Modifier.height(8.dp)) }
     }
+
+    if (showPickerDialog) {
+        SearchableNasdaqPickerDialog(
+            allAssets = allAssets,
+            quotes = quotes,
+            onDismiss = { showPickerDialog = false },
+            onSelect = { sym ->
+                showPickerDialog = false
+                onSelectSymbol(sym)
+            }
+        )
+    }
+}
+
+@Composable
+private fun SearchableNasdaqPickerDialog(
+    allAssets: List<MarketAsset>,
+    quotes: Map<String, AssetQuote>,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val results = remember(query, allAssets) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) {
+            allAssets.take(40)
+        } else {
+            allAssets.filter {
+                it.symbol.lowercase().contains(q) || it.name.lowercase().contains(q)
+            }.sortedWith(
+                compareByDescending<MarketAsset> { it.symbol.lowercase() == q }
+                    .thenByDescending { it.symbol.lowercase().startsWith(q) }
+                    .thenBy { it.symbol }
+            ).take(40)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SlateSurface,
+        title = { Text("Select Nasdaq Security", color = TextPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search ticker or company…", color = TextMuted) },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = TextSecondary) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(results, key = { it.symbol }) { itemAsset ->
+                        val qPrice = quotes[itemAsset.symbol]?.price
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelect(itemAsset.symbol) }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(itemAsset.symbol, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = TextPrimary)
+                                    NasdaqTierBadge(tier = itemAsset.marketTier)
+                                }
+                                Text(
+                                    itemAsset.name,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = if (qPrice != null && qPrice > 0.0) Formatters.formatPrice(qPrice) else "—",
+                                style = monoStyle(12f, FontWeight.SemiBold),
+                                color = if (qPrice != null && qPrice > 0.0) TextPrimary else TextMuted
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close", color = TextSecondary) }
+        }
+    )
 }
 
 @Composable

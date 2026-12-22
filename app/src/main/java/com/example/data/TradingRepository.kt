@@ -1,6 +1,9 @@
 package com.example.data
 
+import com.example.model.AlertCondition
+import com.example.model.AlertStatus
 import com.example.model.AssetQuote
+import com.example.model.CustomWatchlist
 import com.example.model.DataStatus
 import com.example.model.MarketAsset
 import com.example.model.OrderSide
@@ -9,6 +12,7 @@ import com.example.model.OrderType
 import com.example.model.PortfolioMetrics
 import com.example.model.PortfolioSnapshot
 import com.example.model.Position
+import com.example.model.PriceAlert
 import com.example.model.TradeOrder
 import com.example.model.TransactionRecord
 import com.example.model.UserProfile
@@ -67,33 +71,30 @@ class TradingRepository(
                 )
                 batch.set(docRef, profilePayload)
 
-                // Seed starter watchlist for immediate usability
+                // Seed verified NASDAQ starter watchlist
                 val starters = listOf(
-                    Triple("AAPL", "Apple Inc.", "STOCK" to "NASDAQ"),
-                    Triple("NVDA", "NVIDIA Corporation", "STOCK" to "NASDAQ"),
-                    Triple("SPY", "SPDR S&P 500 ETF Trust", "ETF" to "NYSE ARCA"),
-                    Triple("TLT", "iShares 20+ Year Treasury Bond", "BOND" to "NASDAQ"),
-                    Triple("BTC-USD", "Bitcoin", "CRYPTO" to "SPOT")
+                    Triple("AAPL", "Apple Inc. - Common Stock", "STOCK"),
+                    Triple("MSFT", "Microsoft Corporation - Common Stock", "STOCK"),
+                    Triple("NVDA", "NVIDIA Corporation - Common Stock", "STOCK"),
+                    Triple("QQQ", "Invesco QQQ Trust, Series 1", "ETF"),
+                    Triple("TLT", "iShares 20+ Year Treasury Bond ETF", "ETF")
                 )
-                for ((sym, name, catEx) in starters) {
+                for ((sym, name, cat) in starters) {
                     val docId = Formatters.sanitizeDocId(sym)
-                    val wRef = docRef.collection("watchlist").document(docId)
                     batch.set(
-                        wRef,
+                        docRef.collection("watchlist").document(docId),
                         mapOf(
                             "symbol" to sym,
                             "name" to name,
-                            "category" to catEx.first,
-                            "exchange" to catEx.second,
+                            "category" to cat,
+                            "exchange" to "NASDAQ",
                             "createdAt" to FieldValue.serverTimestamp()
                         )
                     )
                 }
 
-                // Seed initial $100k portfolio equity snapshot
-                val snapRef = docRef.collection("portfolio_snapshots").document("snap_initial")
                 batch.set(
-                    snapRef,
+                    docRef.collection("portfolio_snapshots").document("snap_initial"),
                     mapOf(
                         "totalValue" to UserProfile.INITIAL_VIRTUAL_BALANCE,
                         "cashBalance" to UserProfile.INITIAL_VIRTUAL_BALANCE,
@@ -172,6 +173,30 @@ class TradingRepository(
                 throw error
             }
 
+    fun observeCustomWatchlists(userId: String): Flow<List<CustomWatchlist>> =
+        userDoc(userId).collection("watchlists")
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(CustomWatchlist::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedBy { it.name.lowercase() }
+            }
+            .catch { error ->
+                logIfActiveUser(userId, error, OperationType.LIST, "users/$userId/watchlists")
+                throw error
+            }
+
+    fun observePriceAlerts(userId: String): Flow<List<PriceAlert>> =
+        userDoc(userId).collection("price_alerts")
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(PriceAlert::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            .catch { error ->
+                logIfActiveUser(userId, error, OperationType.LIST, "users/$userId/price_alerts")
+                throw error
+            }
+
     fun observeSnapshots(userId: String): Flow<List<PortfolioSnapshot>> =
         userDoc(userId).collection("portfolio_snapshots")
             .orderBy("createdAt", Query.Direction.ASCENDING)
@@ -200,7 +225,7 @@ class TradingRepository(
                 docRef.set(
                     mapOf(
                         "symbol" to asset.symbol,
-                        "name" to asset.name.take(120),
+                        "name" to asset.name.take(160),
                         "category" to asset.category.name,
                         "exchange" to asset.exchange.take(40),
                         "createdAt" to FieldValue.serverTimestamp()
@@ -216,26 +241,181 @@ class TradingRepository(
         }
     }
 
+    suspend fun createCustomWatchlist(userId: String, name: String): Result<String> {
+        val cleanName = name.trim().take(40)
+        require(cleanName.isNotEmpty()) { "Watchlist name cannot be empty." }
+        val listId = "wl_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val ref = userDoc(userId).collection("watchlists").document(listId)
+        return try {
+            requireSignedInMatching(userId)
+            ref.set(
+                mapOf(
+                    "name" to cleanName,
+                    "symbols" to emptyList<String>(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(listId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleSymbolInCustomWatchlist(
+        userId: String,
+        watchlist: CustomWatchlist,
+        symbol: String
+    ): Result<Boolean> {
+        val ref = userDoc(userId).collection("watchlists").document(watchlist.id)
+        return try {
+            requireSignedInMatching(userId)
+            val upper = symbol.trim().uppercase()
+            val exists = watchlist.symbols.any { it.equals(upper, ignoreCase = true) }
+            val updated = if (exists) {
+                watchlist.symbols.filterNot { it.equals(upper, ignoreCase = true) }
+            } else {
+                (watchlist.symbols + upper).distinct().take(100)
+            }
+            ref.update(
+                mapOf(
+                    "symbols" to updated,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(!exists)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCustomWatchlist(userId: String, watchlistId: String): Result<Unit> {
+        val ref = userDoc(userId).collection("watchlists").document(watchlistId)
+        return try {
+            requireSignedInMatching(userId)
+            ref.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createPriceAlert(
+        userId: String,
+        asset: MarketAsset,
+        targetPrice: Double,
+        condition: AlertCondition
+    ): Result<String> {
+        require(targetPrice.isFinite() && targetPrice > 0.0) { "Target price must be greater than zero." }
+        val alertId = "al_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        val ref = userDoc(userId).collection("price_alerts").document(alertId)
+        return try {
+            requireSignedInMatching(userId)
+            ref.set(
+                mapOf(
+                    "symbol" to asset.symbol,
+                    "name" to asset.name.take(160),
+                    "targetPrice" to PaperTradingEngine.roundMoney(targetPrice),
+                    "condition" to condition.name,
+                    "status" to AlertStatus.ACTIVE.name,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(alertId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markAlertTriggered(userId: String, alertId: String): Result<Unit> {
+        val ref = userDoc(userId).collection("price_alerts").document(alertId)
+        return try {
+            requireSignedInMatching(userId)
+            ref.update(
+                mapOf(
+                    "status" to AlertStatus.TRIGGERED.name,
+                    "triggeredAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setAlertActive(userId: String, alertId: String, active: Boolean): Result<Unit> {
+        val ref = userDoc(userId).collection("price_alerts").document(alertId)
+        return try {
+            requireSignedInMatching(userId)
+            ref.update(
+                mapOf(
+                    "status" to if (active) AlertStatus.ACTIVE.name else AlertStatus.DISABLED.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePriceAlert(userId: String, alertId: String): Result<Unit> {
+        val ref = userDoc(userId).collection("price_alerts").document(alertId)
+        return try {
+            requireSignedInMatching(userId)
+            ref.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, ref.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun executeMarketOrder(
         userId: String,
         asset: MarketAsset,
         side: OrderSide,
         quantity: Double,
-        quote: AssetQuote
+        quote: AssetQuote,
+        idempotencyOrderId: String = "ord_${UUID.randomUUID().toString().replace("-", "").take(16)}"
     ): Result<TransactionRecord> {
-        val orderId = "ord_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-        val txId = "tx_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val txId = "tx_${idempotencyOrderId.removePrefix("ord_")}"
         val posId = Formatters.sanitizeDocId(asset.symbol)
         val profileRef = userDoc(userId)
         val posRef = profileRef.collection("positions").document(posId)
-        val orderRef = profileRef.collection("orders").document(orderId)
+        val orderRef = profileRef.collection("orders").document(idempotencyOrderId)
         val txRef = profileRef.collection("transactions").document(txId)
 
         return try {
             requireSignedInMatching(userId)
             val resultRecord = db.runTransaction { transaction ->
-                val profileSnap = transaction.get(profileRef)
-                val profile = profileSnap.toObject(UserProfile::class.java)
+                // Idempotency guard prevents duplicate execution on retries
+                if (transaction.get(orderRef).exists()) {
+                    throw IllegalStateException("Duplicate order submission prevented.")
+                }
+                val profile = transaction.get(profileRef).toObject(UserProfile::class.java)
                     ?: throw IllegalStateException("Virtual account profile not found.")
                 val posSnap = transaction.get(posRef)
                 val existingPos = if (posSnap.exists()) posSnap.toObject(Position::class.java) else null
@@ -249,7 +429,6 @@ class TradingRepository(
                     executionPrice = quote.price
                 ).getOrThrow()
 
-                // 1. Update virtual cash balance, realized PnL, fees
                 transaction.update(
                     profileRef,
                     mapOf(
@@ -260,7 +439,6 @@ class TradingRepository(
                     )
                 )
 
-                // 2. Create / Update / Delete position
                 if (fill.newPositionQty <= 0.0) {
                     if (posSnap.exists()) transaction.delete(posRef)
                 } else if (!posSnap.exists()) {
@@ -268,7 +446,7 @@ class TradingRepository(
                         posRef,
                         mapOf(
                             "symbol" to asset.symbol,
-                            "name" to asset.name.take(120),
+                            "name" to asset.name.take(160),
                             "category" to asset.category.name,
                             "quantity" to fill.newPositionQty,
                             "averageCost" to fill.newAverageCost,
@@ -289,17 +467,16 @@ class TradingRepository(
                     )
                 }
 
-                // 3. Record filled market order
                 transaction.set(
                     orderRef,
                     mapOf(
                         "symbol" to asset.symbol,
-                        "name" to asset.name.take(120),
+                        "name" to asset.name.take(160),
                         "category" to asset.category.name,
                         "side" to side.name,
                         "orderType" to OrderType.MARKET.name,
-                        "quantity" to quantity,
-                        "executedPrice" to quote.price,
+                        "quantity" to PaperTradingEngine.roundQty(quantity),
+                        "executedPrice" to PaperTradingEngine.roundMoney(quote.price),
                         "fee" to fill.fee,
                         "totalValue" to fill.grossAmount,
                         "status" to OrderStatus.FILLED.name,
@@ -311,18 +488,17 @@ class TradingRepository(
                     )
                 )
 
-                // 4. Write immutable transaction ledger entry
                 transaction.set(
                     txRef,
                     mapOf(
-                        "orderId" to orderId,
+                        "orderId" to idempotencyOrderId,
                         "symbol" to asset.symbol,
-                        "name" to asset.name.take(120),
+                        "name" to asset.name.take(160),
                         "category" to asset.category.name,
                         "side" to side.name,
                         "orderType" to OrderType.MARKET.name,
-                        "quantity" to quantity,
-                        "price" to quote.price,
+                        "quantity" to PaperTradingEngine.roundQty(quantity),
+                        "price" to PaperTradingEngine.roundMoney(quote.price),
                         "grossAmount" to fill.grossAmount,
                         "fee" to fill.fee,
                         "netAmount" to fill.netAmount,
@@ -334,14 +510,14 @@ class TradingRepository(
 
                 TransactionRecord(
                     id = txId,
-                    orderId = orderId,
+                    orderId = idempotencyOrderId,
                     symbol = asset.symbol,
                     name = asset.name,
                     category = asset.category.name,
                     side = side.name,
                     orderType = OrderType.MARKET.name,
-                    quantity = quantity,
-                    price = quote.price,
+                    quantity = PaperTradingEngine.roundQty(quantity),
+                    price = PaperTradingEngine.roundMoney(quote.price),
                     grossAmount = fill.grossAmount,
                     fee = fill.fee,
                     netAmount = fill.netAmount,
@@ -389,12 +565,12 @@ class TradingRepository(
             orderRef.set(
                 mapOf(
                     "symbol" to asset.symbol,
-                    "name" to asset.name.take(120),
+                    "name" to asset.name.take(160),
                     "category" to asset.category.name,
                     "side" to side.name,
                     "orderType" to OrderType.LIMIT.name,
-                    "quantity" to quantity,
-                    "limitPrice" to limitPrice,
+                    "quantity" to preview.quantity,
+                    "limitPrice" to PaperTradingEngine.roundMoney(limitPrice),
                     "fee" to preview.fee,
                     "totalValue" to preview.grossAmount,
                     "status" to OrderStatus.PENDING.name,
@@ -438,7 +614,7 @@ class TradingRepository(
         asset: MarketAsset,
         quote: AssetQuote
     ): Result<Boolean> {
-        val txId = "tx_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val txId = "tx_${order.id.removePrefix("ord_")}"
         val posId = Formatters.sanitizeDocId(asset.symbol)
         val profileRef = userDoc(userId)
         val posRef = profileRef.collection("positions").document(posId)
@@ -448,12 +624,11 @@ class TradingRepository(
         return try {
             requireSignedInMatching(userId)
             val filled = db.runTransaction { transaction ->
-                val orderSnap = transaction.get(orderRef)
-                val liveOrder = orderSnap.toObject(TradeOrder::class.java) ?: return@runTransaction false
+                val liveOrder = transaction.get(orderRef).toObject(TradeOrder::class.java) ?: return@runTransaction false
                 if (liveOrder.orderStatus() != OrderStatus.PENDING) return@runTransaction false
+                if (transaction.get(txRef).exists()) return@runTransaction false
 
-                val profileSnap = transaction.get(profileRef)
-                val profile = profileSnap.toObject(UserProfile::class.java) ?: return@runTransaction false
+                val profile = transaction.get(profileRef).toObject(UserProfile::class.java) ?: return@runTransaction false
                 val posSnap = transaction.get(posRef)
                 val existingPos = if (posSnap.exists()) posSnap.toObject(Position::class.java) else null
 
@@ -484,7 +659,7 @@ class TradingRepository(
                         posRef,
                         mapOf(
                             "symbol" to asset.symbol,
-                            "name" to asset.name.take(120),
+                            "name" to asset.name.take(160),
                             "category" to asset.category.name,
                             "quantity" to fill.newPositionQty,
                             "averageCost" to fill.newAverageCost,
@@ -509,7 +684,7 @@ class TradingRepository(
                     orderRef,
                     mapOf(
                         "status" to OrderStatus.FILLED.name,
-                        "executedPrice" to execPrice,
+                        "executedPrice" to PaperTradingEngine.roundMoney(execPrice),
                         "fee" to fill.fee,
                         "totalValue" to fill.grossAmount,
                         "provider" to quote.provider.take(64),
@@ -524,12 +699,12 @@ class TradingRepository(
                     mapOf(
                         "orderId" to order.id,
                         "symbol" to asset.symbol,
-                        "name" to asset.name.take(120),
+                        "name" to asset.name.take(160),
                         "category" to asset.category.name,
                         "side" to liveOrder.side,
                         "orderType" to OrderType.LIMIT.name,
                         "quantity" to liveOrder.quantity,
-                        "price" to execPrice,
+                        "price" to PaperTradingEngine.roundMoney(execPrice),
                         "grossAmount" to fill.grossAmount,
                         "fee" to fill.fee,
                         "netAmount" to fill.netAmount,
@@ -576,6 +751,10 @@ class TradingRepository(
         }
     }
 
+    /**
+     * Resets ONLY simulator portfolio records back to $100,000.
+     * NEVER deletes the user's Firebase account, credentials, or watchlists.
+     */
     suspend fun resetVirtualAccount(userId: String): Result<Unit> {
         val profileRef = userDoc(userId)
         return try {
@@ -585,13 +764,15 @@ class TradingRepository(
             val txs = profileRef.collection("transactions").get().await()
             val snaps = profileRef.collection("portfolio_snapshots").get().await()
 
-            val batch = db.batch()
-            for (d in positions.documents) batch.delete(d.reference)
-            for (d in orders.documents) batch.delete(d.reference)
-            for (d in txs.documents) batch.delete(d.reference)
-            for (d in snaps.documents) batch.delete(d.reference)
+            val allRefs = positions.documents + orders.documents + txs.documents + snaps.documents
+            allRefs.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                for (d in chunk) batch.delete(d.reference)
+                batch.commit().await()
+            }
 
-            batch.update(
+            val finalBatch = db.batch()
+            finalBatch.update(
                 profileRef,
                 mapOf(
                     "cashBalance" to UserProfile.INITIAL_VIRTUAL_BALANCE,
@@ -600,7 +781,7 @@ class TradingRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
-            batch.set(
+            finalBatch.set(
                 profileRef.collection("portfolio_snapshots").document("snap_reset_${System.currentTimeMillis()}"),
                 mapOf(
                     "totalValue" to UserProfile.INITIAL_VIRTUAL_BALANCE,
@@ -611,7 +792,7 @@ class TradingRepository(
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
-            batch.commit().await()
+            finalBatch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

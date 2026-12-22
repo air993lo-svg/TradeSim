@@ -36,6 +36,27 @@ enum class OrderStatus(val label: String) {
     }
 }
 
+enum class AlertCondition(val label: String) {
+    ABOVE("Price rises to / above"),
+    BELOW("Price drops to / below");
+
+    companion object {
+        fun fromRaw(raw: String?): AlertCondition =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ABOVE
+    }
+}
+
+enum class AlertStatus(val label: String) {
+    ACTIVE("Active"),
+    TRIGGERED("Triggered"),
+    DISABLED("Paused");
+
+    companion object {
+        fun fromRaw(raw: String?): AlertStatus =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ACTIVE
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class UserProfile(
@@ -130,10 +151,37 @@ data class WatchlistItem(
     val symbol: String = "",
     val name: String = "",
     val category: String = AssetCategory.STOCK.name,
-    val exchange: String = "",
+    val exchange: String = "NASDAQ",
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
     fun assetCategory(): AssetCategory = AssetCategory.fromRaw(category)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class CustomWatchlist(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val symbols: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class PriceAlert(
+    @DocumentId val id: String = "",
+    val symbol: String = "",
+    val name: String = "",
+    val targetPrice: Double = 0.0,
+    val condition: String = AlertCondition.ABOVE.name,
+    val status: String = AlertStatus.ACTIVE.name,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val triggeredAt: Timestamp? = null
+) {
+    fun alertCondition(): AlertCondition = AlertCondition.fromRaw(condition)
+    fun alertStatus(): AlertStatus = AlertStatus.fromRaw(status)
 }
 
 @Keep
@@ -159,4 +207,26 @@ data class PortfolioMetrics(
     val totalReturnPnL: Double,
     val totalReturnPercent: Double,
     val totalFeesPaid: Double
+)
+
+data class TradingStats(
+    val totalTrades: Int = 0,
+    val buyCount: Int = 0,
+    val sellCount: Int = 0,
+    val winningTrades: Int = 0,
+    val losingTrades: Int = 0,
+    val winRatePercent: Double = 0.0,
+    val averagePnLPerTrade: Double = 0.0,
+    val bestSymbol: String? = null,
+    val bestPnL: Double = 0.0,
+    val worstSymbol: String? = null,
+    val worstPnL: Double = 0.0,
+    val totalFeesPaid: Double = 0.0
+)
+
+data class AllocationSlice(
+    val label: String,
+    val value: Double,
+    val percent: Double,
+    val isCash: Boolean = false
 )

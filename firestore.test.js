@@ -274,4 +274,54 @@ test("Positions, orders, transactions, watchlist, and snapshots follow strict ow
       createdAt: now,
     })
   );
+
+  // Custom watchlists
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/watchlists/wl_tech`).set({
+      name: "Mega Tech",
+      symbols: ["AAPL", "MSFT", "NVDA"],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/watchlists/wl_tech`).update({
+      name: "Nasdaq Leaders",
+      symbols: ["AAPL", "MSFT", "NVDA", "AVGO"],
+      updatedAt: ts(),
+    })
+  );
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/watchlists/wl_tech`).get());
+
+  // Price alerts
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/price_alerts/al_1`).set({
+      symbol: "AAPL",
+      name: "Apple Inc.",
+      targetPrice: 240.0,
+      condition: "ABOVE",
+      status: "ACTIVE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/price_alerts/al_1`).update({
+      status: "TRIGGERED",
+      triggeredAt: ts(),
+      updatedAt: ts(),
+    })
+  );
+  await assertFails(
+    aliceDb.doc(`users/${ALICE_UID}/price_alerts/al_bad`).set({
+      symbol: "AAPL",
+      name: "Apple Inc.",
+      targetPrice: -10,
+      condition: "ABOVE",
+      status: "ACTIVE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(bobDb.doc(`users/${ALICE_UID}/price_alerts/al_1`).delete());
 });

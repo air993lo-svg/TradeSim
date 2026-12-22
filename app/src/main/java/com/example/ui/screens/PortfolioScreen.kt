@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Tab
@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.model.AllocationSlice
 import com.example.model.AssetQuote
 import com.example.model.OrderSide
 import com.example.model.OrderStatus
@@ -42,11 +43,13 @@ import com.example.model.PortfolioMetrics
 import com.example.model.PortfolioSnapshot
 import com.example.model.Position
 import com.example.model.TradeOrder
+import com.example.model.TradingStats
 import com.example.model.TransactionRecord
 import com.example.model.UserProfile
 import com.example.ui.components.AssetLogoAvatar
 import com.example.ui.components.ChangePill
 import com.example.ui.components.PaperSimPill
+import com.example.ui.components.PortfolioAllocationChart
 import com.example.ui.components.PortfolioPerformanceChart
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.BearRed
@@ -64,6 +67,8 @@ import com.example.util.Formatters
 @Composable
 fun PortfolioScreen(
     metrics: PortfolioMetrics,
+    tradingStats: TradingStats,
+    allocationSlices: List<AllocationSlice>,
     positions: List<Position>,
     orders: List<TradeOrder>,
     transactions: List<TransactionRecord>,
@@ -166,6 +171,92 @@ fun PortfolioScreen(
             }
         }
 
+        // Asset Allocation Donut Card
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(SlateSurface)
+                    .border(1.dp, HairlineBorder, RoundedCornerShape(18.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Asset Allocation", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                PortfolioAllocationChart(slices = allocationSlices)
+            }
+        }
+
+        // Trading Statistics Card
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(SlateSurface)
+                    .border(1.dp, HairlineBorder, RoundedCornerShape(18.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Trading Statistics", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Total Trades (Buy / Sell)", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Text(
+                        "${tradingStats.totalTrades} (${tradingStats.buyCount} / ${tradingStats.sellCount})",
+                        style = monoStyle(12.5f, FontWeight.SemiBold),
+                        color = TextPrimary
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Wins / Losses", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Text(
+                        "${tradingStats.winningTrades}W / ${tradingStats.losingTrades}L",
+                        style = monoStyle(12.5f, FontWeight.SemiBold),
+                        color = TextPrimary
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Win Rate", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Text(
+                        String.format(java.util.Locale.US, "%.1f%%", tradingStats.winRatePercent),
+                        style = monoStyle(12.5f, FontWeight.SemiBold),
+                        color = if (tradingStats.winRatePercent >= 50.0) BullEmerald else TextPrimary
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Avg Realized P&L / Close", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Text(
+                        Formatters.formatSignedCurrency(tradingStats.averagePnLPerTrade),
+                        style = monoStyle(12.5f, FontWeight.SemiBold),
+                        color = if (tradingStats.averagePnLPerTrade >= 0) BullEmerald else BearRed
+                    )
+                }
+                if (tradingStats.bestSymbol != null || tradingStats.worstSymbol != null) {
+                    HorizontalDivider(color = HairlineBorder.copy(alpha = 0.5f))
+                }
+                tradingStats.bestSymbol?.let { sym ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Best Asset", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Text(
+                            "$sym ${Formatters.formatSignedCurrency(tradingStats.bestPnL)}",
+                            style = monoStyle(12.5f, FontWeight.SemiBold),
+                            color = if (tradingStats.bestPnL >= 0) BullEmerald else BearRed
+                        )
+                    }
+                }
+                tradingStats.worstSymbol?.let { sym ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Worst Asset", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Text(
+                            "$sym ${Formatters.formatSignedCurrency(tradingStats.worstPnL)}",
+                            style = monoStyle(12.5f, FontWeight.SemiBold),
+                            color = if (tradingStats.worstPnL >= 0) BullEmerald else BearRed
+                        )
+                    }
+                }
+            }
+        }
+
         // Sub-navigation Tabs
         item {
             TabRow(
@@ -250,7 +341,7 @@ fun PortfolioScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Market: ${Formatters.formatPrice(livePrice)}",
+                                    text = if (quotes[pos.symbol] != null) "Market: ${Formatters.formatPrice(livePrice)}" else "Quote loading",
                                     style = monoStyle(11.5f),
                                     color = TextMuted
                                 )

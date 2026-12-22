@@ -28,8 +28,8 @@
         "quantity": { "type": "number", "description": "Fractional or whole share quantity owned." },
         "averageCost": { "type": "number", "description": "Weighted average purchase price per unit in USD." },
         "totalCostBasis": { "type": "number", "description": "Total cost basis of open position in USD." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of position creation." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last modification." }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["symbol", "name", "category", "quantity", "averageCost", "totalCostBasis", "createdAt", "updatedAt"]
     },
@@ -38,18 +38,18 @@
       "description": "Virtual market or limit order placed by the user.",
       "type": "object",
       "properties": {
-        "symbol": { "type": "string", "description": "Asset ticker symbol." },
-        "name": { "type": "string", "description": "Asset name." },
+        "symbol": { "type": "string" },
+        "name": { "type": "string" },
         "category": { "type": "string", "enum": ["STOCK", "ETF", "BOND", "CRYPTO", "INDEX"] },
         "side": { "type": "string", "enum": ["BUY", "SELL"] },
         "orderType": { "type": "string", "enum": ["MARKET", "LIMIT"] },
-        "quantity": { "type": "number", "description": "Requested share or coin quantity." },
-        "limitPrice": { "type": "number", "description": "Target limit price in USD (optional for MARKET orders)." },
-        "executedPrice": { "type": "number", "description": "Actual virtual execution price in USD (optional until filled)." },
-        "fee": { "type": "number", "description": "Simulated trading fee in USD." },
-        "totalValue": { "type": "number", "description": "Gross order value in USD." },
+        "quantity": { "type": "number" },
+        "limitPrice": { "type": "number" },
+        "executedPrice": { "type": "number" },
+        "fee": { "type": "number" },
+        "totalValue": { "type": "number" },
         "status": { "type": "string", "enum": ["PENDING", "FILLED", "CANCELLED"] },
-        "provider": { "type": "string", "description": "Market data provider used for pricing." },
+        "provider": { "type": "string" },
         "dataStatus": { "type": "string", "enum": ["LIVE", "DELAYED", "CACHED", "REFERENCE", "UNAVAILABLE"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" },
@@ -62,7 +62,7 @@
       "description": "Immutable executed virtual trade ledger record.",
       "type": "object",
       "properties": {
-        "orderId": { "type": "string", "description": "Originating order document ID." },
+        "orderId": { "type": "string" },
         "symbol": { "type": "string" },
         "name": { "type": "string" },
         "category": { "type": "string", "enum": ["STOCK", "ETF", "BOND", "CRYPTO", "INDEX"] },
@@ -81,7 +81,7 @@
     },
     "WatchlistItem": {
       "title": "WatchlistItem",
-      "description": "User watchlist asset reference.",
+      "description": "Legacy default starred watchlist asset reference (preserved for backward compatibility).",
       "type": "object",
       "properties": {
         "symbol": { "type": "string" },
@@ -91,6 +91,34 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["symbol", "name", "category", "exchange", "createdAt"]
+    },
+    "CustomWatchlist": {
+      "title": "CustomWatchlist",
+      "description": "User-created named Nasdaq watchlist containing up to 100 ticker symbols.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "symbols": { "type": "array", "description": "Bounded array of up to 100 Nasdaq ticker symbols." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "symbols", "createdAt", "updatedAt"]
+    },
+    "PriceAlert": {
+      "title": "PriceAlert",
+      "description": "User-defined target price alert for a Nasdaq-listed security.",
+      "type": "object",
+      "properties": {
+        "symbol": { "type": "string" },
+        "name": { "type": "string" },
+        "targetPrice": { "type": "number" },
+        "condition": { "type": "string", "enum": ["ABOVE", "BELOW"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "TRIGGERED", "DISABLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "triggeredAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["symbol", "name", "targetPrice", "condition", "status", "createdAt", "updatedAt"]
     },
     "PortfolioSnapshot": {
       "title": "PortfolioSnapshot",
@@ -126,7 +154,15 @@
     },
     "/users/{userId}/watchlist/{symbol}": {
       "schema": { "$ref": "#/entities/WatchlistItem" },
-      "description": "Owner-only saved watchlist assets."
+      "description": "Owner-only primary starred watchlist assets."
+    },
+    "/users/{userId}/watchlists/{watchlistId}": {
+      "schema": { "$ref": "#/entities/CustomWatchlist" },
+      "description": "Owner-only named custom watchlists."
+    },
+    "/users/{userId}/price_alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/PriceAlert" },
+      "description": "Owner-only Nasdaq price alerts."
     },
     "/users/{userId}/portfolio_snapshots/{snapshotId}": {
       "schema": { "$ref": "#/entities/PortfolioSnapshot" },

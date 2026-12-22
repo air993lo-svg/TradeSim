@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -19,17 +23,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.ListAlt
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,8 +58,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.model.AlertStatus
+import com.example.model.CustomWatchlist
+import com.example.model.DirectorySyncInfo
 import com.example.model.PortfolioMetrics
+import com.example.model.PriceAlert
 import com.example.ui.components.PaperSimPill
+import com.example.ui.theme.AccentBlue
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.BearRed
 import com.example.ui.theme.BullEmerald
@@ -65,21 +85,39 @@ fun ProfileScreen(
     email: String,
     metrics: PortfolioMetrics,
     totalTrades: Int,
+    directoryInfo: DirectorySyncInfo,
+    isSyncingDirectory: Boolean,
+    customWatchlists: List<CustomWatchlist>,
+    priceAlerts: List<PriceAlert>,
+    notificationsEnabled: Boolean,
     providers: List<Pair<String, String>>,
     isResetting: Boolean,
+    onToggleNotifications: (Boolean) -> Unit,
+    onSyncDirectory: () -> Unit,
+    onCreateCustomWatchlist: (String) -> Unit,
+    onDeleteCustomWatchlist: (String) -> Unit,
+    onToggleAlertActive: (PriceAlert) -> Unit,
+    onDeleteAlert: (String) -> Unit,
     onResetAccount: () -> Unit,
     onSignOut: () -> Unit
 ) {
     var showResetDialog by remember { mutableStateOf(false) }
+    var newWatchlistName by remember { mutableStateOf("") }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        onToggleNotifications(granted)
+    }
 
     if (showResetDialog) {
         AlertDialog(
             onDismissRequest = { showResetDialog = false },
             containerColor = SlateElevated,
-            title = { Text("Reset Paper Account?", color = TextPrimary) },
+            title = { Text("Reset Paper Portfolio?", color = TextPrimary) },
             text = {
                 Text(
-                    "This clears all virtual positions, orders, trade history, and resets your buying power back to $100,000.00. Your watchlist is kept.",
+                    "This clears all virtual positions, orders, trade history, and snapshots, resetting buying power back to $100,000.00. Your Firebase account, watchlists, and price alerts are preserved.",
                     color = TextSecondary
                 )
             },
@@ -115,7 +153,7 @@ fun ProfileScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Profile & Account", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+                Text("Profile & Settings", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
                 PaperSimPill()
             }
         }
@@ -166,7 +204,7 @@ fun ProfileScreen(
             }
         }
 
-        // Trading Stats
+        // Simulator Performance
         item {
             Column(
                 modifier = Modifier
@@ -183,6 +221,210 @@ fun ProfileScreen(
                 ProfileStatRow("Executed Trades", "$totalTrades")
                 ProfileStatRow("Realized P&L", Formatters.formatSignedCurrency(metrics.realizedPnL))
                 ProfileStatRow("Simulated Fees Paid", Formatters.formatCurrency(metrics.totalFeesPaid))
+            }
+        }
+
+        // Nasdaq Directory Sync Card
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(SlateSurface)
+                    .border(1.dp, HairlineBorder, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Outlined.CloudDownload, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(18.dp))
+                        Text("Nasdaq Symbol Directory", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    }
+                    if (isSyncingDirectory) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = AccentBlue)
+                    }
+                }
+                ProfileStatRow("Source", directoryInfo.sourceLabel)
+                ProfileStatRow("Total Listings", "${directoryInfo.totalCount} (${directoryInfo.stockCount} stocks, ${directoryInfo.etfCount} ETFs)")
+                if (directoryInfo.newListingsCount > 0 || directoryInfo.delistedCount > 0) {
+                    ProfileStatRow("Last Diff", "+${directoryInfo.newListingsCount} new / -${directoryInfo.delistedCount} delisted")
+                }
+                if (directoryInfo.fileCreationTime.isNotBlank()) {
+                    ProfileStatRow("Directory Date", directoryInfo.fileCreationTime)
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                OutlinedButton(
+                    onClick = onSyncDirectory,
+                    enabled = !isSyncingDirectory,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("profile_sync_directory_button")
+                ) {
+                    Text("Sync Official Nasdaq Directory", color = AccentBlue, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        // Local Notifications Toggle
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(SlateSurface)
+                    .border(1.dp, HairlineBorder, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Alert & Fill Notifications", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    Text(
+                        "Optional local alerts when limit orders fill or price targets hit.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+                Switch(
+                    checked = notificationsEnabled,
+                    onCheckedChange = { enable ->
+                        if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            onToggleNotifications(enable)
+                        }
+                    },
+                    modifier = Modifier.testTag("profile_notifications_switch")
+                )
+            }
+        }
+
+        // Price Alerts Manager
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(SlateSurface)
+                    .border(1.dp, HairlineBorder, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(18.dp))
+                    Text("Price Alerts (${priceAlerts.size})", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                }
+                if (priceAlerts.isEmpty()) {
+                    Text(
+                        "Open any Nasdaq stock or ETF and tap the bell icon to create a price alert.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted
+                    )
+                } else {
+                    priceAlerts.forEach { alert ->
+                        val status = alert.alertStatus()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "${alert.symbol} ${alert.condition} ${Formatters.formatPrice(alert.targetPrice)}",
+                                    style = monoStyle(12.5f, FontWeight.SemiBold),
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    status.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = when (status) {
+                                        AlertStatus.ACTIVE -> BullEmerald
+                                        AlertStatus.TRIGGERED -> WarningAmber
+                                        AlertStatus.DISABLED -> TextMuted
+                                    }
+                                )
+                            }
+                            Row {
+                                if (status != AlertStatus.TRIGGERED) {
+                                    IconButton(onClick = { onToggleAlertActive(alert) }) {
+                                        Icon(
+                                            if (status == AlertStatus.ACTIVE) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                            contentDescription = if (status == AlertStatus.ACTIVE) "Pause alert" else "Resume alert",
+                                            tint = TextSecondary
+                                        )
+                                    }
+                                }
+                                IconButton(onClick = { onDeleteAlert(alert.id) }) {
+                                    Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete alert", tint = BearRed)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Custom Watchlists Manager
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(SlateSurface)
+                    .border(1.dp, HairlineBorder, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Outlined.ListAlt, contentDescription = null, tint = BullEmerald, modifier = Modifier.size(18.dp))
+                    Text("Custom Watchlists (${customWatchlists.size})", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = newWatchlistName,
+                        onValueChange = { newWatchlistName = it.take(40) },
+                        placeholder = { Text("e.g. AI Chips, Dividends", color = TextMuted) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            if (newWatchlistName.isNotBlank()) {
+                                onCreateCustomWatchlist(newWatchlistName.trim())
+                                newWatchlistName = ""
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = BullEmerald, contentColor = ObsidianCanvas),
+                        modifier = Modifier.height(52.dp)
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = "Create watchlist")
+                    }
+                }
+                customWatchlists.forEach { wl ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(wl.name, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                            Text("${wl.symbols.size} Nasdaq symbols", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                        }
+                        IconButton(onClick = { onDeleteCustomWatchlist(wl.id) }) {
+                            Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete watchlist ${wl.name}", tint = BearRed)
+                        }
+                    }
+                }
             }
         }
 
@@ -213,7 +455,7 @@ fun ProfileScreen(
             }
         }
 
-        // Honest Simulation & Auth Notice
+        // Honest Firebase / Backend Status Card
         item {
             Row(
                 modifier = Modifier
@@ -226,13 +468,17 @@ fun ProfileScreen(
             ) {
                 Icon(Icons.Outlined.Info, contentDescription = null, tint = WarningAmber, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(10.dp))
-                Column {
-                    Text("Educational Paper Trading Only", style = MaterialTheme.typography.titleSmall, color = WarningAmber)
-                    Spacer(modifier = Modifier.height(2.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Paper Trading & Firebase Notes", style = MaterialTheme.typography.titleSmall, color = WarningAmber)
                     Text(
-                        "All balances, orders, and executions are 100% virtual. TradeSim never connects to real brokerages, deposits, or withdrawals. Quotes marked DELAYED or REF are never presented as real-time fills.",
+                        "All balances and fills are 100% virtual. Existing Google Sign-In accounts remain preserved on Firebase project gen-lang-client-0472250511.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
+                    )
+                    Text(
+                        "Optional future upgrades (Email/Password auth, account linking, Cloud Functions order validation) require manual activation in Firebase Console outside this build sandbox.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
                     )
                 }
             }
@@ -252,7 +498,7 @@ fun ProfileScreen(
                 Icon(Icons.Outlined.RestartAlt, contentDescription = null, tint = WarningAmber)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (isResetting) "Resetting Account…" else "Reset Virtual Balance to $100,000",
+                    text = if (isResetting) "Resetting Portfolio…" else "Reset Virtual Balance to $100,000",
                     color = WarningAmber,
                     fontWeight = FontWeight.SemiBold
                 )

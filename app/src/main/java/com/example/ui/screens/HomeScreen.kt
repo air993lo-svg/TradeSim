@@ -21,18 +21,22 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,22 +45,28 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.AlertStatus
 import com.example.model.AssetQuote
+import com.example.model.CustomWatchlist
+import com.example.model.DirectorySyncInfo
 import com.example.model.MarketAsset
-import com.example.model.MarketCatalog
+import com.example.model.MarketSessionStatus
 import com.example.model.OrderSide
-import com.example.model.OrderStatus
 import com.example.model.PortfolioMetrics
+import com.example.model.PriceAlert
 import com.example.model.TradeOrder
 import com.example.model.WatchlistItem
 import com.example.ui.components.AssetLogoAvatar
 import com.example.ui.components.ChangePill
 import com.example.ui.components.DataStatusBadge
 import com.example.ui.components.MarketAssetRow
+import com.example.ui.components.NasdaqSessionBadge
 import com.example.ui.components.PaperSimPill
+import com.example.ui.theme.AccentBlue
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.BearRed
 import com.example.ui.theme.BullEmerald
+import com.example.ui.theme.BullEmeraldSoft
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.ObsidianCanvas
 import com.example.ui.theme.SlateElevated
@@ -68,55 +78,86 @@ import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.monoStyle
 import com.example.util.Formatters
+import com.example.util.NasdaqMarketClock
 
 @Composable
 fun HomeScreen(
     displayName: String,
     metrics: PortfolioMetrics,
+    allAssets: List<MarketAsset>,
     quotes: Map<String, AssetQuote>,
     watchlist: List<WatchlistItem>,
+    customWatchlists: List<CustomWatchlist>,
+    selectedWatchlistId: String?,
+    priceAlerts: List<PriceAlert>,
     pendingOrders: List<TradeOrder>,
+    directoryInfo: DirectorySyncInfo,
+    marketSession: MarketSessionStatus,
+    easternTimeLabel: String,
     lastSyncMillis: Long,
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
+    onSelectWatchlist: (String?) -> Unit,
     onOpenAsset: (String) -> Unit,
     onQuickTrade: (String, OrderSide) -> Unit,
     onToggleWatchlist: (MarketAsset) -> Unit,
     onGoToMarkets: () -> Unit,
+    onGoToAlerts: () -> Unit,
     onCancelOrder: (String) -> Unit
 ) {
-    val watchedSymbols = watchlist.map { it.symbol }.toSet()
-    val movers = MarketCatalog.defaultAssets
-        .sortedByDescending { kotlin.math.abs(quotes[it.symbol]?.changePercent ?: 0.0) }
-        .take(6)
+    val assetIndex = remember(allAssets) { allAssets.associateBy { it.symbol.uppercase() } }
+    val watchedSymbols = remember(watchlist) { watchlist.map { it.symbol.uppercase() }.toSet() }
+    val activeAlerts = remember(priceAlerts) { priceAlerts.filter { it.alertStatus() == AlertStatus.ACTIVE } }
 
-    val watchedAssets = watchlist.mapNotNull { MarketCatalog.findBySymbol(it.symbol) }
+    val featuredSymbols = remember {
+        listOf("AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "AVGO", "QQQ", "TLT")
+    }
+    val movers = remember(assetIndex, quotes) {
+        val withQuotes = featuredSymbols
+            .mapNotNull { assetIndex[it] }
+            .sortedByDescending { kotlin.math.abs(quotes[it.symbol]?.changePercent ?: 0.0) }
+        if (withQuotes.isNotEmpty()) withQuotes.take(8) else allAssets.take(8)
+    }
+
+    val displayedWatchlistAssets = remember(selectedWatchlistId, watchlist, customWatchlists, assetIndex) {
+        if (selectedWatchlistId == null) {
+            watchlist.mapNotNull { assetIndex[it.symbol.uppercase()] }
+        } else {
+            val custom = customWatchlists.firstOrNull { it.id == selectedWatchlistId }
+            custom?.symbols?.mapNotNull { assetIndex[it.uppercase()] }.orEmpty()
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianCanvas),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Top Brand & Sync Row
+        // Top Brand & Refresh
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "TradeSim",
                         style = MaterialTheme.typography.headlineMedium,
                         color = TextPrimary
                     )
                     Text(
-                        text = if (lastSyncMillis > 0L) "Feed synced ${Formatters.formatTimestamp(lastSyncMillis)}"
-                        else "Connecting to public market feeds…",
+                        text = if (lastSyncMillis > 0L) {
+                            "${directoryInfo.totalCount} Nasdaq listings • Synced ${Formatters.formatTimestamp(lastSyncMillis)}"
+                        } else {
+                            "Syncing Nasdaq directory & delayed quotes…"
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted
+                        color = TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Row(
@@ -138,12 +179,35 @@ fun HomeScreen(
                         } else {
                             Icon(
                                 imageVector = Icons.Filled.Refresh,
-                                contentDescription = "Refresh market prices",
+                                contentDescription = "Refresh Nasdaq quotes",
                                 tint = TextSecondary
                             )
                         }
                     }
                 }
+            }
+        }
+
+        // Nasdaq Market Session Clock Banner
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SlateSurface)
+                    .border(1.dp, HairlineBorder.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                NasdaqSessionBadge(session = marketSession, easternTimeLabel = easternTimeLabel)
+                Text(
+                    text = NasdaqMarketClock.sessionDetail(marketSession),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
@@ -156,9 +220,7 @@ fun HomeScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(20.dp))
                     .background(
-                        Brush.linearGradient(
-                            colors = listOf(SlateElevated, SlateSurface)
-                        )
+                        Brush.linearGradient(colors = listOf(SlateElevated, SlateSurface))
                     )
                     .border(1.dp, HairlineBorder, RoundedCornerShape(20.dp))
                     .padding(18.dp)
@@ -231,7 +293,11 @@ fun HomeScreen(
                                 .height(48.dp)
                                 .testTag("home_quick_trade_button")
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(
+                                Icons.AutoMirrored.Filled.TrendingUp,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Trade Now", fontWeight = FontWeight.Bold)
                         }
@@ -243,14 +309,50 @@ fun HomeScreen(
                                 .height(48.dp)
                                 .testTag("home_explore_markets_button")
                         ) {
-                            Text("Explore Markets", color = TextPrimary)
+                            Text("Nasdaq Markets", color = TextPrimary)
                         }
                     }
                 }
             }
         }
 
-        // Top Movers Carousel
+        // Active Price Alerts Summary Strip
+        if (activeAlerts.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(AccentBlue.copy(alpha = 0.12f))
+                        .border(1.dp, AccentBlue.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .clickable(onClick = onGoToAlerts)
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .testTag("home_alerts_summary"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.NotificationsActive,
+                            contentDescription = null,
+                            tint = AccentBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "${activeAlerts.size} active price ${if (activeAlerts.size == 1) "alert" else "alerts"} watching",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary
+                        )
+                    }
+                    Text("Manage", style = MaterialTheme.typography.labelLarge, color = AccentBlue)
+                }
+            }
+        }
+
+        // Top Nasdaq Movers Carousel
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -258,12 +360,12 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Market Movers",
+                    text = "Nasdaq Movers",
                     style = MaterialTheme.typography.titleLarge,
                     color = TextPrimary
                 )
                 Text(
-                    text = "24H / Day Change",
+                    text = "Delayed Public Feed",
                     style = MaterialTheme.typography.labelMedium,
                     color = TextMuted
                 )
@@ -272,17 +374,16 @@ fun HomeScreen(
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(movers, key = { it.symbol }) { asset ->
-                    val q = quotes[asset.symbol]
                     MoverChipCard(
                         asset = asset,
-                        quote = q,
+                        quote = quotes[asset.symbol],
                         onClick = { onOpenAsset(asset.symbol) }
                     )
                 }
             }
         }
 
-        // Pending Limit Orders if any
+        // Pending Limit Orders
         if (pendingOrders.isNotEmpty()) {
             item {
                 Row(
@@ -302,7 +403,7 @@ fun HomeScreen(
             }
         }
 
-        // Watchlist Section
+        // Watchlist Header & Switcher
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -310,19 +411,65 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Your Watchlist",
+                    text = "Your Watchlists",
                     style = MaterialTheme.typography.titleLarge,
                     color = TextPrimary
                 )
                 Text(
-                    text = "${watchedAssets.size} tracked",
+                    text = "${displayedWatchlistAssets.size} tracked",
                     style = MaterialTheme.typography.labelMedium,
                     color = TextMuted
                 )
             }
         }
 
-        if (watchedAssets.isEmpty()) {
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    FilterChip(
+                        selected = selectedWatchlistId == null,
+                        onClick = { onSelectWatchlist(null) },
+                        label = { Text("Starred (${watchlist.size})", fontWeight = FontWeight.SemiBold) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = BullEmeraldSoft,
+                            selectedLabelColor = BullEmerald,
+                            containerColor = SlateSurface,
+                            labelColor = TextSecondary
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selectedWatchlistId == null,
+                            borderColor = HairlineBorder,
+                            selectedBorderColor = BullEmerald.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier.testTag("home_watchlist_starred")
+                    )
+                }
+                items(customWatchlists, key = { it.id }) { customWl ->
+                    val selected = selectedWatchlistId == customWl.id
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectWatchlist(customWl.id) },
+                        label = { Text("${customWl.name} (${customWl.symbols.size})", fontWeight = FontWeight.SemiBold) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = BullEmeraldSoft,
+                            selectedLabelColor = BullEmerald,
+                            containerColor = SlateSurface,
+                            labelColor = TextSecondary
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = HairlineBorder,
+                            selectedBorderColor = BullEmerald.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier.testTag("home_watchlist_${customWl.id}")
+                    )
+                }
+            }
+        }
+
+        if (displayedWatchlistAssets.isEmpty()) {
             item {
                 Column(
                     modifier = Modifier
@@ -335,20 +482,21 @@ fun HomeScreen(
                 ) {
                     Icon(Icons.Outlined.BookmarkBorder, contentDescription = null, tint = TextMuted, modifier = Modifier.size(32.dp))
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text("No watchlisted assets yet", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    Text("No securities in this watchlist", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        "Star any stock, ETF, bond, or crypto in Markets to track it here.",
+                        "Star any Nasdaq stock or ETF in Markets, or add symbols from an asset page.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
                 }
             }
         } else {
-            items(watchedAssets, key = { it.symbol }) { asset ->
+            items(displayedWatchlistAssets, key = { it.symbol }) { asset ->
                 MarketAssetRow(
                     asset = asset,
                     quote = quotes[asset.symbol],
-                    isWatchlisted = asset.symbol in watchedSymbols,
+                    isWatchlisted = asset.symbol.uppercase() in watchedSymbols,
                     onClick = { onOpenAsset(asset.symbol) },
                     onToggleWatchlist = { onToggleWatchlist(asset) }
                 )
@@ -380,7 +528,7 @@ private fun MoverChipCard(
     quote: AssetQuote?,
     onClick: () -> Unit
 ) {
-    val price = quote?.price ?: asset.referencePrice
+    val hasQuote = quote != null && quote.price > 0.0
     val pct = quote?.changePercent ?: 0.0
     Column(
         modifier = Modifier
@@ -416,12 +564,20 @@ private fun MoverChipCard(
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = Formatters.formatPrice(price),
+            text = if (hasQuote) Formatters.formatPrice(quote!!.price) else "—",
             style = monoStyle(13.5f, FontWeight.SemiBold),
-            color = TextPrimary
+            color = if (hasQuote) TextPrimary else TextMuted
         )
         Spacer(modifier = Modifier.height(4.dp))
-        ChangePill(changePercent = pct)
+        if (hasQuote) {
+            ChangePill(changePercent = pct)
+        } else {
+            Text(
+                text = if (asset.isEtf) "ETF" else "NASDAQ",
+                style = monoStyle(9.5f, FontWeight.Medium),
+                color = TextMuted
+            )
+        }
     }
 }
 

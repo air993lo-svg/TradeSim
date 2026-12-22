@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,7 +49,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -60,7 +60,6 @@ import com.example.auth.attemptAutoSignIn
 import com.example.auth.performSignOut
 import com.example.data.MarketDataRepository
 import com.example.data.TradingRepository
-import com.example.model.MarketCatalog
 import com.example.model.OrderStatus
 import com.example.ui.screens.AssetDetailScreen
 import com.example.ui.screens.AuthScreen
@@ -74,7 +73,6 @@ import com.example.ui.theme.BullEmeraldSoft
 import com.example.ui.theme.ObsidianCanvas
 import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TradeSimTheme
 import com.example.viewmodel.AppTab
 import com.example.viewmodel.DataUiState
@@ -138,10 +136,11 @@ private fun AppContent() {
                         val db = FirebaseFirestore.getInstance(dbId)
                         TradeSimViewModel(
                             tradingRepo = TradingRepository(db),
-                            marketRepo = MarketDataRepository(),
+                            marketRepo = MarketDataRepository(app),
                             currentUserId = user.uid,
                             userEmail = user.email.orEmpty(),
-                            userDisplayName = user.displayName.orEmpty()
+                            userDisplayName = user.displayName.orEmpty(),
+                            appContext = app
                         )
                     }
                 }
@@ -187,13 +186,26 @@ private fun TradeSimScaffold(
     val detailSymbol by viewModel.detailSymbol.collectAsStateWithLifecycle()
     val tradeSymbol by viewModel.tradeSymbol.collectAsStateWithLifecycle()
     val tradeSide by viewModel.tradeSide.collectAsStateWithLifecycle()
-    val searchQuery by viewModel.marketSearchQuery.collectAsStateWithLifecycle()
-    val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+
+    val filters by viewModel.filters.collectAsStateWithLifecycle()
+    val allAssets by viewModel.allAssets.collectAsStateWithLifecycle()
     val filteredAssets by viewModel.filteredAssets.collectAsStateWithLifecycle()
+    val pagedAssets by viewModel.pagedAssets.collectAsStateWithLifecycle()
+    val directoryInfo by viewModel.directoryInfo.collectAsStateWithLifecycle()
+    val isSyncingDirectory by viewModel.isSyncingDirectory.collectAsStateWithLifecycle()
+
     val quotes by viewModel.quotes.collectAsStateWithLifecycle()
     val lastSyncMillis by viewModel.lastSyncMillis.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshingPrices.collectAsStateWithLifecycle()
+    val marketSession by viewModel.marketSession.collectAsStateWithLifecycle()
+    val easternTimeLabel by viewModel.easternTimeLabel.collectAsStateWithLifecycle()
+
     val metrics by viewModel.portfolioMetrics.collectAsStateWithLifecycle()
+    val tradingStats by viewModel.tradingStats.collectAsStateWithLifecycle()
+    val allocationSlices by viewModel.allocationSlices.collectAsStateWithLifecycle()
+    val selectedWatchlistId by viewModel.selectedWatchlistId.collectAsStateWithLifecycle()
+    val notificationsEnabled by viewModel.notificationsEnabled.collectAsStateWithLifecycle()
+
     val detailChartState by viewModel.chartState.collectAsStateWithLifecycle()
     val tradeChartState by viewModel.tradeChartState.collectAsStateWithLifecycle()
     val isSubmitting by viewModel.isSubmittingOrder.collectAsStateWithLifecycle()
@@ -204,6 +216,8 @@ private fun TradeSimScaffold(
     val ordersState by viewModel.ordersState.collectAsStateWithLifecycle()
     val transactionsState by viewModel.transactionsState.collectAsStateWithLifecycle()
     val watchlistState by viewModel.watchlistState.collectAsStateWithLifecycle()
+    val customWatchlistsState by viewModel.customWatchlistsState.collectAsStateWithLifecycle()
+    val priceAlertsState by viewModel.priceAlertsState.collectAsStateWithLifecycle()
     val snapshotsState by viewModel.snapshotsState.collectAsStateWithLifecycle()
 
     val profile = (profileState as? DataUiState.Success)?.data
@@ -212,6 +226,8 @@ private fun TradeSimScaffold(
     val pendingOrders = orders.filter { it.orderStatus() == OrderStatus.PENDING }
     val transactions = (transactionsState as? DataUiState.Success)?.data.orEmpty()
     val watchlist = (watchlistState as? DataUiState.Success)?.data.orEmpty()
+    val customWatchlists = (customWatchlistsState as? DataUiState.Success)?.data.orEmpty()
+    val priceAlerts = (priceAlertsState as? DataUiState.Success)?.data.orEmpty()
     val snapshots = (snapshotsState as? DataUiState.Success)?.data.orEmpty()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -221,7 +237,7 @@ private fun TradeSimScaffold(
         }
     }
 
-    val openDetailAsset = detailSymbol?.let { MarketCatalog.findBySymbol(it) }
+    val openDetailAsset = detailSymbol?.let { sym -> viewModel.marketRepo.findBySymbol(sym) }
     if (openDetailAsset != null) {
         val watched = watchlist.any { it.symbol.equals(openDetailAsset.symbol, ignoreCase = true) }
         val pos = positions.firstOrNull { it.symbol.equals(openDetailAsset.symbol, ignoreCase = true) }
@@ -231,8 +247,12 @@ private fun TradeSimScaffold(
             position = pos,
             chartState = detailChartState,
             isWatchlisted = watched,
+            customWatchlists = customWatchlists,
             onBack = { viewModel.closeAssetDetail() },
             onToggleWatchlist = { viewModel.toggleWatchlist(openDetailAsset) },
+            onToggleInCustomWatchlist = { wl, sym -> viewModel.toggleInCustomWatchlist(wl, sym) },
+            onCreateCustomWatchlist = { name -> viewModel.createCustomWatchlist(name) },
+            onCreatePriceAlert = { target, cond -> viewModel.createPriceAlert(openDetailAsset, target, cond) },
             onTimeframeChange = { viewModel.setDetailTimeframe(it) },
             onChartTypeChange = { viewModel.setDetailChartType(it) },
             onTrade = { side -> viewModel.openTradeFor(openDetailAsset.symbol, side) }
@@ -322,29 +342,42 @@ private fun TradeSimScaffold(
                         AppTab.HOME -> HomeScreen(
                             displayName = profile?.displayName ?: userDisplayName,
                             metrics = metrics,
+                            allAssets = allAssets,
                             quotes = quotes,
                             watchlist = watchlist,
+                            customWatchlists = customWatchlists,
+                            selectedWatchlistId = selectedWatchlistId,
+                            priceAlerts = priceAlerts,
                             pendingOrders = pendingOrders,
+                            directoryInfo = directoryInfo,
+                            marketSession = marketSession,
+                            easternTimeLabel = easternTimeLabel,
                             lastSyncMillis = lastSyncMillis,
                             isRefreshing = isRefreshing,
                             onRefresh = { viewModel.refreshMarketsNow() },
+                            onSelectWatchlist = { viewModel.selectHomeWatchlist(it) },
                             onOpenAsset = { viewModel.openAssetDetail(it) },
                             onQuickTrade = { sym, side -> viewModel.openTradeFor(sym, side) },
                             onToggleWatchlist = { viewModel.toggleWatchlist(it) },
                             onGoToMarkets = { viewModel.selectTab(AppTab.MARKETS) },
+                            onGoToAlerts = { viewModel.selectTab(AppTab.PROFILE) },
                             onCancelOrder = { viewModel.cancelOrder(it) }
                         )
 
                         AppTab.MARKETS -> MarketsScreen(
-                            searchQuery = searchQuery,
-                            selectedCategory = selectedCategory,
-                            assets = filteredAssets,
+                            filters = filters,
+                            pagedAssets = pagedAssets,
+                            totalFilteredCount = filteredAssets.size,
                             quotes = quotes,
                             watchlist = watchlist,
+                            directoryInfo = directoryInfo,
+                            isSyncingDirectory = isSyncingDirectory,
                             lastSyncMillis = lastSyncMillis,
                             isRefreshing = isRefreshing,
-                            onSearchChange = { viewModel.updateSearchQuery(it) },
-                            onCategorySelect = { viewModel.selectCategory(it) },
+                            onUpdateFilters = { transform -> viewModel.updateFilters(transform) },
+                            onResetFilters = { viewModel.resetFilters() },
+                            onLoadMore = { viewModel.loadMoreAssets() },
+                            onSyncDirectory = { viewModel.syncNasdaqDirectoryNow() },
                             onRefresh = { viewModel.refreshMarketsNow() },
                             onOpenAsset = { viewModel.openAssetDetail(it) },
                             onToggleWatchlist = { viewModel.toggleWatchlist(it) }
@@ -353,6 +386,7 @@ private fun TradeSimScaffold(
                         AppTab.TRADE -> TradeScreen(
                             selectedSymbol = tradeSymbol,
                             selectedSide = tradeSide,
+                            allAssets = allAssets,
                             quotes = quotes,
                             profile = profile,
                             positions = positions,
@@ -370,6 +404,8 @@ private fun TradeSimScaffold(
 
                         AppTab.PORTFOLIO -> PortfolioScreen(
                             metrics = metrics,
+                            tradingStats = tradingStats,
+                            allocationSlices = allocationSlices,
                             positions = positions,
                             orders = orders,
                             transactions = transactions,
@@ -385,8 +421,19 @@ private fun TradeSimScaffold(
                             email = profile?.email ?: userEmail,
                             metrics = metrics,
                             totalTrades = transactions.size,
+                            directoryInfo = directoryInfo,
+                            isSyncingDirectory = isSyncingDirectory,
+                            customWatchlists = customWatchlists,
+                            priceAlerts = priceAlerts,
+                            notificationsEnabled = notificationsEnabled,
                             providers = viewModel.marketRepo.getProviderSummary(),
                             isResetting = isResetting,
+                            onToggleNotifications = { viewModel.setNotificationsEnabled(it) },
+                            onSyncDirectory = { viewModel.syncNasdaqDirectoryNow() },
+                            onCreateCustomWatchlist = { viewModel.createCustomWatchlist(it) },
+                            onDeleteCustomWatchlist = { viewModel.deleteCustomWatchlist(it) },
+                            onToggleAlertActive = { viewModel.toggleAlertActive(it) },
+                            onDeleteAlert = { viewModel.deleteAlert(it) },
                             onResetAccount = { viewModel.resetPaperAccount() },
                             onSignOut = onSignOut
                         )

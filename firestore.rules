@@ -29,6 +29,7 @@ service cloud.firestore {
       return resource.data;
     }
 
+    // Preserves legacy categories on existing user documents while app exclusively lists Nasdaq STOCK/ETF
     function isValidCategory(cat) {
       return cat in ['STOCK', 'ETF', 'BOND', 'CRYPTO', 'INDEX'];
     }
@@ -47,6 +48,14 @@ service cloud.firestore {
 
     function isValidDataStatus(status) {
       return status in ['LIVE', 'DELAYED', 'CACHED', 'REFERENCE', 'UNAVAILABLE'];
+    }
+
+    function isValidAlertCondition(cond) {
+      return cond in ['ABOVE', 'BELOW'];
+    }
+
+    function isValidAlertStatus(status) {
+      return status in ['ACTIVE', 'TRIGGERED', 'DISABLED'];
     }
 
     function isNonNegNumber(val) {
@@ -71,7 +80,7 @@ service cloud.firestore {
 
     function isValidPosition(data) {
       return data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24 &&
-             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
              isValidCategory(data.category) &&
              data.quantity is number && data.quantity > 0 && data.quantity <= 100000000 &&
              isNonNegNumber(data.averageCost) &&
@@ -82,7 +91,7 @@ service cloud.firestore {
 
     function isValidTradeOrder(data) {
       return data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24 &&
-             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
              isValidCategory(data.category) &&
              isValidSide(data.side) &&
              isValidOrderType(data.orderType) &&
@@ -102,7 +111,7 @@ service cloud.firestore {
     function isValidTransactionRecord(data) {
       return data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 128 &&
              data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24 &&
-             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
              isValidCategory(data.category) &&
              isValidSide(data.side) &&
              isValidOrderType(data.orderType) &&
@@ -118,10 +127,29 @@ service cloud.firestore {
 
     function isValidWatchlistItem(data) {
       return data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24 &&
-             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
              isValidCategory(data.category) &&
              data.exchange is string && data.exchange.size() >= 1 && data.exchange.size() <= 40 &&
              data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidCustomWatchlist(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             data.symbols is list && data.symbols.size() <= 100 &&
+             (data.symbols.size() == 0 || data.symbols[0] is string) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPriceAlert(data) {
+      return data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+             data.targetPrice is number && data.targetPrice > 0 && data.targetPrice <= 100000000 &&
+             isValidAlertCondition(data.condition) &&
+             isValidAlertStatus(data.status) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             (!('triggeredAt' in data) || (data.triggeredAt is timestamp && data.triggeredAt <= request.time));
     }
 
     function isValidPortfolioSnapshot(data) {
@@ -153,11 +181,8 @@ service cloud.firestore {
                        incoming().initialBalance == existing().initialBalance &&
                        incoming().createdAt == existing().createdAt &&
                        (
-                         // Action: Execute Trade (adjust balance, realized PnL, fees)
                          incoming().diff(existing()).affectedKeys().hasOnly(['cashBalance', 'totalRealizedPnL', 'totalFeesPaid', 'updatedAt']) ||
-                         // Action: Update Profile Metadata
                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']) ||
-                         // Action: Reset Paper Account back to initial balance
                          (incoming().cashBalance == 100000 &&
                           incoming().totalRealizedPnL == 0 &&
                           incoming().totalFeesPaid == 0 &&
@@ -166,7 +191,6 @@ service cloud.firestore {
 
       allow delete: if false;
 
-      // Owner-only virtual asset positions
       match /positions/{symbol} {
         allow get: if isOwner(userId) && isValidId(symbol);
         allow list: if isOwner(userId);
@@ -186,7 +210,6 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(symbol);
       }
 
-      // Owner-only orders (Market & Limit) with terminal state locking
       match /orders/{orderId} {
         allow get: if isOwner(userId) && isValidId(orderId);
         allow list: if isOwner(userId);
@@ -205,10 +228,8 @@ service cloud.firestore {
                          incoming().quantity == existing().quantity &&
                          incoming().createdAt == existing().createdAt &&
                          (
-                           // Action: Cancel pending limit order
                            (incoming().status == 'CANCELLED' &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-                           // Action: Fill pending limit order
                            (incoming().status == 'FILLED' &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'executedPrice', 'fee', 'totalValue', 'provider', 'dataStatus', 'filledAt', 'updatedAt']))
                          );
@@ -216,7 +237,6 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(orderId);
       }
 
-      // Owner-only immutable executed transactions ledger (deletable only on owner account reset)
       match /transactions/{transactionId} {
         allow get: if isOwner(userId) && isValidId(transactionId);
         allow list: if isOwner(userId);
@@ -230,7 +250,6 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(transactionId);
       }
 
-      // Owner-only watchlist
       match /watchlist/{symbol} {
         allow get: if isOwner(userId) && isValidId(symbol);
         allow list: if isOwner(userId);
@@ -244,7 +263,49 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(symbol);
       }
 
-      // Owner-only portfolio performance snapshots
+      match /watchlists/{watchlistId} {
+        allow get: if isOwner(userId) && isValidId(watchlistId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) && isValidId(watchlistId) &&
+                         incoming().keys().hasAll(['name', 'symbols', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['name', 'symbols', 'createdAt', 'updatedAt']) &&
+                         isValidCustomWatchlist(incoming());
+
+        allow update: if isOwner(userId) && isValidId(watchlistId) &&
+                         isValidCustomWatchlist(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'symbols', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(watchlistId);
+      }
+
+      match /price_alerts/{alertId} {
+        allow get: if isOwner(userId) && isValidId(alertId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) && isValidId(alertId) &&
+                         incoming().keys().hasAll(['symbol', 'name', 'targetPrice', 'condition', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['symbol', 'name', 'targetPrice', 'condition', 'status', 'createdAt', 'updatedAt', 'triggeredAt']) &&
+                         isValidPriceAlert(incoming()) &&
+                         incoming().status == 'ACTIVE';
+
+        allow update: if isOwner(userId) && isValidId(alertId) &&
+                         isValidPriceAlert(incoming()) &&
+                         incoming().symbol == existing().symbol &&
+                         incoming().name == existing().name &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'triggeredAt', 'updatedAt']) &&
+                            incoming().status == 'TRIGGERED') ||
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                            incoming().status in ['ACTIVE', 'DISABLED']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['targetPrice', 'condition', 'status', 'updatedAt'])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(alertId);
+      }
+
       match /portfolio_snapshots/{snapshotId} {
         allow get: if isOwner(userId) && isValidId(snapshotId);
         allow list: if isOwner(userId);

@@ -35,6 +35,8 @@ import com.example.model.AssetCategory
 import com.example.model.AssetQuote
 import com.example.model.DataStatus
 import com.example.model.MarketAsset
+import com.example.model.MarketSessionStatus
+import com.example.model.NasdaqMarketTier
 import com.example.ui.theme.AccentBlue
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.AccentPurple
@@ -86,6 +88,69 @@ fun DataStatusBadge(status: DataStatus, modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun NasdaqSessionBadge(
+    session: MarketSessionStatus,
+    easternTimeLabel: String,
+    modifier: Modifier = Modifier
+) {
+    val (bg, fg) = when (session) {
+        MarketSessionStatus.OPEN -> BullEmeraldSoft to BullEmerald
+        MarketSessionStatus.PRE_MARKET -> Color(0x243B82F6) to AccentBlue
+        MarketSessionStatus.AFTER_HOURS -> WarningAmberSoft to WarningAmber
+        MarketSessionStatus.CLOSED -> Color(0x2464748B) to TextSecondary
+    }
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .border(1.dp, fg.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(fg)
+        )
+        Text(
+            text = session.label.uppercase(),
+            style = monoStyle(9.5f, FontWeight.Bold, 0.4f),
+            color = fg
+        )
+        Text(
+            text = easternTimeLabel,
+            style = monoStyle(9.5f, FontWeight.Medium),
+            color = fg.copy(alpha = 0.85f)
+        )
+    }
+}
+
+@Composable
+fun NasdaqTierBadge(tier: NasdaqMarketTier, modifier: Modifier = Modifier) {
+    if (tier == NasdaqMarketTier.UNKNOWN) return
+    val shortLabel = when (tier) {
+        NasdaqMarketTier.GLOBAL_SELECT -> "NGS"
+        NasdaqMarketTier.GLOBAL_MARKET -> "NGM"
+        NasdaqMarketTier.CAPITAL_MARKET -> "NCM"
+        NasdaqMarketTier.UNKNOWN -> ""
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(Color(0x1F94A3B8))
+            .padding(horizontal = 5.dp, vertical = 1.dp)
+    ) {
+        Text(
+            text = shortLabel,
+            style = monoStyle(9f, FontWeight.SemiBold, 0.3f),
+            color = TextSecondary
+        )
+    }
+}
+
+@Composable
 fun PaperSimPill(modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
@@ -103,7 +168,7 @@ fun PaperSimPill(modifier: Modifier = Modifier) {
                 .background(WarningAmber)
         )
         Text(
-            text = "VIRTUAL PAPER TRADING",
+            text = "NASDAQ PAPER TRADING",
             style = monoStyle(9.5f, FontWeight.Bold, 0.5f),
             color = WarningAmber
         )
@@ -136,10 +201,8 @@ fun AssetLogoAvatar(symbol: String, category: AssetCategory, modifier: Modifier 
         AssetCategory.STOCK -> AccentBlue
         AssetCategory.ETF -> AccentCyan
         AssetCategory.BOND -> AccentPurple
-        AssetCategory.CRYPTO -> WarningAmber
-        AssetCategory.INDEX -> BullEmerald
     }
-    val label = symbol.substringBefore("-").take(3)
+    val label = symbol.substringBefore(".").take(4)
     Box(
         modifier = modifier
             .size(40.dp)
@@ -150,8 +213,9 @@ fun AssetLogoAvatar(symbol: String, category: AssetCategory, modifier: Modifier 
     ) {
         Text(
             text = label,
-            style = monoStyle(11.5f, FontWeight.Bold, 0.2f),
-            color = tint
+            style = monoStyle(if (label.length >= 4) 10f else 11.5f, FontWeight.Bold, 0.1f),
+            color = tint,
+            maxLines = 1
         )
     }
 }
@@ -165,7 +229,7 @@ fun MarketAssetRow(
     onToggleWatchlist: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val price = quote?.price ?: asset.referencePrice
+    val hasValidQuote = quote != null && quote.price > 0.0
     val changePct = quote?.changePercent ?: 0.0
     val isPositive = changePct >= 0.0
     val sparkValues = quote?.sparkline.orEmpty()
@@ -188,7 +252,7 @@ fun MarketAssetRow(
         Column(modifier = Modifier.weight(1f)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(
                     text = asset.symbol,
@@ -196,6 +260,7 @@ fun MarketAssetRow(
                     color = TextPrimary,
                     maxLines = 1
                 )
+                NasdaqTierBadge(tier = asset.marketTier)
                 DataStatusBadge(status = status)
             }
             Spacer(modifier = Modifier.height(2.dp))
@@ -213,20 +278,30 @@ fun MarketAssetRow(
                 values = sparkValues,
                 isPositive = isPositive,
                 modifier = Modifier
-                    .width(48.dp)
+                    .width(44.dp)
                     .height(24.dp)
                     .padding(horizontal = 4.dp)
             )
         }
 
+        Spacer(modifier = Modifier.width(4.dp))
+
         Column(horizontalAlignment = Alignment.End) {
             Text(
-                text = Formatters.formatPrice(price),
+                text = if (hasValidQuote) Formatters.formatPrice(quote!!.price) else "—",
                 style = monoStyle(13.5f, FontWeight.SemiBold),
-                color = TextPrimary
+                color = if (hasValidQuote) TextPrimary else TextMuted
             )
             Spacer(modifier = Modifier.height(3.dp))
-            ChangePill(changePercent = changePct)
+            if (hasValidQuote) {
+                ChangePill(changePercent = changePct)
+            } else {
+                Text(
+                    text = if (asset.isEtf) "ETF" else "NASDAQ",
+                    style = monoStyle(9.5f, FontWeight.Medium),
+                    color = TextMuted
+                )
+            }
         }
 
         IconButton(

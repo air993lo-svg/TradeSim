@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,12 +44,17 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.model.AllocationSlice
 import com.example.model.CandleStick
 import com.example.model.ChartTimeframe
 import com.example.model.ChartType
 import com.example.model.PortfolioSnapshot
+import com.example.ui.theme.AccentBlue
+import com.example.ui.theme.AccentCyan
+import com.example.ui.theme.AccentPurple
 import com.example.ui.theme.BearRed
 import com.example.ui.theme.BullEmerald
 import com.example.ui.theme.HairlineBorder
@@ -56,6 +63,7 @@ import com.example.ui.theme.SlateElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.monoStyle
 import com.example.util.Formatters
 import kotlin.math.roundToInt
@@ -116,6 +124,7 @@ fun InteractiveMarketChart(
     timeframe: ChartTimeframe,
     isLoading: Boolean,
     modifier: Modifier = Modifier,
+    isUnavailable: Boolean = false,
     showOhlcHeader: Boolean = true,
     onCrosshairCandle: ((CandleStick?) -> Unit)? = null
 ) {
@@ -222,12 +231,28 @@ fun InteractiveMarketChart(
                     strokeWidth = 2.dp
                 )
             } else if (visibleCandles.isEmpty()) {
-                Text(
-                    text = "No chart data available",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextMuted,
-                    modifier = Modifier.align(Alignment.Center)
-                )
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = if (isUnavailable) "Historical data unavailable" else "No chart data available",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TextSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    if (isUnavailable) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "No synthetic candles are generated. Try another timeframe or retry when the provider responds.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
             } else {
                 val maxPrice = visibleCandles.maxOf { it.high }
                 val minPrice = visibleCandles.minOf { it.low }
@@ -566,6 +591,115 @@ fun PortfolioPerformanceChart(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Start ${Formatters.formatCurrency(initialBalance)}", style = monoStyle(10.5f), color = TextMuted)
             Text("Now ${Formatters.formatCurrency(currentTotalValue)}", style = monoStyle(10.5f, FontWeight.SemiBold), color = lineColor)
+        }
+    }
+}
+
+@Composable
+fun PortfolioAllocationChart(
+    slices: List<AllocationSlice>,
+    modifier: Modifier = Modifier
+) {
+    val palette = remember {
+        listOf(
+            BullEmerald,
+            AccentBlue,
+            AccentCyan,
+            AccentPurple,
+            WarningAmber,
+            BearRed,
+            Color(0xFF94A3B8)
+        )
+    }
+
+    if (slices.isEmpty()) {
+        Text(
+            text = "No allocation data yet.",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextMuted,
+            modifier = modifier
+        )
+        return
+    }
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Box(
+            modifier = Modifier.size(124.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val strokePx = 18.dp.toPx()
+                val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                val topLeft = Offset(strokePx / 2f, strokePx / 2f)
+                var startAngle = -90f
+                val totalPct = slices.sumOf { it.percent }.coerceAtLeast(0.01)
+
+                slices.forEachIndexed { idx, slice ->
+                    val sweep = ((slice.percent / totalPct) * 360.0).toFloat()
+                    val color = if (slice.isCash) TextSecondary.copy(alpha = 0.6f)
+                    else palette[idx % palette.size]
+                    drawArc(
+                        color = color,
+                        startAngle = startAngle,
+                        sweepAngle = (sweep - 1.5f).coerceAtLeast(0.5f),
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Butt)
+                    )
+                    startAngle += sweep
+                }
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "${slices.size}",
+                    style = monoStyle(16f, FontWeight.Bold),
+                    color = TextPrimary
+                )
+                Text(
+                    text = if (slices.size == 1) "Bucket" else "Buckets",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            slices.forEachIndexed { idx, slice ->
+                val color = if (slice.isCash) TextSecondary.copy(alpha = 0.6f)
+                else palette[idx % palette.size]
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(color)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = slice.label,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = TextPrimary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1
+                    )
+                    Text(
+                        text = String.format(java.util.Locale.US, "%.1f%%", slice.percent),
+                        style = monoStyle(11f, FontWeight.SemiBold),
+                        color = TextSecondary
+                    )
+                }
+            }
         }
     }
 }
