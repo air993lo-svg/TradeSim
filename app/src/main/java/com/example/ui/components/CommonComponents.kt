@@ -1,0 +1,244 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.model.AssetCategory
+import com.example.model.AssetQuote
+import com.example.model.DataStatus
+import com.example.model.MarketAsset
+import com.example.ui.theme.AccentBlue
+import com.example.ui.theme.AccentCyan
+import com.example.ui.theme.AccentPurple
+import com.example.ui.theme.BearRed
+import com.example.ui.theme.BearRedSoft
+import com.example.ui.theme.BullEmerald
+import com.example.ui.theme.BullEmeraldSoft
+import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.SlateSurface
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WarningAmber
+import com.example.ui.theme.WarningAmberSoft
+import com.example.ui.theme.monoStyle
+import com.example.util.Formatters
+
+@Composable
+fun DataStatusBadge(status: DataStatus, modifier: Modifier = Modifier) {
+    val (bg, fg, dot) = when (status) {
+        DataStatus.LIVE -> Triple(BullEmeraldSoft, BullEmerald, true)
+        DataStatus.DELAYED -> Triple(WarningAmberSoft, WarningAmber, false)
+        DataStatus.CACHED -> Triple(Color(0x243B82F6), AccentBlue, false)
+        DataStatus.REFERENCE -> Triple(Color(0x2464748B), TextSecondary, false)
+        DataStatus.UNAVAILABLE -> Triple(BearRedSoft, BearRed, false)
+    }
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (dot) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(fg)
+            )
+        }
+        Text(
+            text = status.label,
+            style = monoStyle(9.5f, FontWeight.Bold, 0.4f),
+            color = fg
+        )
+    }
+}
+
+@Composable
+fun PaperSimPill(modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(WarningAmberSoft)
+            .border(1.dp, WarningAmber.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(WarningAmber)
+        )
+        Text(
+            text = "VIRTUAL PAPER TRADING",
+            style = monoStyle(9.5f, FontWeight.Bold, 0.5f),
+            color = WarningAmber
+        )
+    }
+}
+
+@Composable
+fun ChangePill(changePercent: Double, modifier: Modifier = Modifier) {
+    val isPos = changePercent >= 0.0
+    val bg = if (isPos) BullEmeraldSoft else BearRedSoft
+    val fg = if (isPos) BullEmerald else BearRed
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = Formatters.formatPercent(changePercent),
+            style = monoStyle(11f, FontWeight.SemiBold),
+            color = fg
+        )
+    }
+}
+
+@Composable
+fun AssetLogoAvatar(symbol: String, category: AssetCategory, modifier: Modifier = Modifier) {
+    val tint = when (category) {
+        AssetCategory.STOCK -> AccentBlue
+        AssetCategory.ETF -> AccentCyan
+        AssetCategory.BOND -> AccentPurple
+        AssetCategory.CRYPTO -> WarningAmber
+        AssetCategory.INDEX -> BullEmerald
+    }
+    val label = symbol.substringBefore("-").take(3)
+    Box(
+        modifier = modifier
+            .size(40.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(tint.copy(alpha = 0.16f))
+            .border(1.dp, tint.copy(alpha = 0.32f), RoundedCornerShape(12.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = monoStyle(11.5f, FontWeight.Bold, 0.2f),
+            color = tint
+        )
+    }
+}
+
+@Composable
+fun MarketAssetRow(
+    asset: MarketAsset,
+    quote: AssetQuote?,
+    isWatchlisted: Boolean,
+    onClick: () -> Unit,
+    onToggleWatchlist: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val price = quote?.price ?: asset.referencePrice
+    val changePct = quote?.changePercent ?: 0.0
+    val isPositive = changePct >= 0.0
+    val sparkValues = quote?.sparkline.orEmpty()
+    val status = quote?.dataStatus ?: DataStatus.REFERENCE
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(SlateSurface)
+            .border(1.dp, HairlineBorder.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
+            .testTag("asset_row_${asset.symbol}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AssetLogoAvatar(symbol = asset.symbol, category = asset.category)
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = asset.symbol,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = TextPrimary,
+                    maxLines = 1
+                )
+                DataStatusBadge(status = status)
+            }
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = asset.name,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (sparkValues.size >= 2) {
+            MiniSparkline(
+                values = sparkValues,
+                isPositive = isPositive,
+                modifier = Modifier
+                    .width(48.dp)
+                    .height(24.dp)
+                    .padding(horizontal = 4.dp)
+            )
+        }
+
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = Formatters.formatPrice(price),
+                style = monoStyle(13.5f, FontWeight.SemiBold),
+                color = TextPrimary
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            ChangePill(changePercent = changePct)
+        }
+
+        IconButton(
+            onClick = onToggleWatchlist,
+            modifier = Modifier.testTag("watchlist_toggle_${asset.symbol}")
+        ) {
+            Icon(
+                imageVector = if (isWatchlisted) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                contentDescription = if (isWatchlisted) "Remove ${asset.symbol} from watchlist" else "Add ${asset.symbol} to watchlist",
+                tint = if (isWatchlisted) WarningAmber else TextMuted,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}

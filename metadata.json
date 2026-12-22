@@ -1,0 +1,6 @@
+{
+  "name": "TradeSim",
+  "description": "Paper trading simulator with live market data, interactive charts, fractional shares, watchlists, and a virtual $100,000 portfolio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
