@@ -65,7 +65,9 @@ import com.example.model.DirectorySyncInfo
 import com.example.model.MarketAsset
 import com.example.model.MarketSortOption
 import com.example.model.NasdaqMarketTier
+import com.example.model.QuoteFetchFailure
 import com.example.model.WatchlistItem
+import com.example.ui.components.FallbackDirectoryBanner
 import com.example.ui.components.MarketAssetRow
 import com.example.ui.theme.AccentBlue
 import com.example.ui.theme.AccentCyan
@@ -80,6 +82,7 @@ import com.example.ui.theme.TextOnAccent
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WarningAmber
+import com.example.ui.theme.WarningAmberSoft
 import com.example.ui.theme.monoStyle
 import com.example.util.Formatters
 import com.example.viewmodel.MarketFilters
@@ -90,6 +93,8 @@ fun MarketsScreen(
     pagedAssets: List<MarketAsset>,
     totalFilteredCount: Int,
     quotes: Map<String, AssetQuote>,
+    quoteErrors: Map<String, QuoteFetchFailure>,
+    rateLimitCooldownUntilMillis: Long,
     watchlist: List<WatchlistItem>,
     directoryInfo: DirectorySyncInfo,
     isSyncingDirectory: Boolean,
@@ -204,6 +209,41 @@ fun MarketsScreen(
                 style = monoStyle(9.5f, FontWeight.Bold),
                 color = if (directoryInfo.isLiveDirectory) BullEmerald else WarningAmber
             )
+        }
+
+        if (!directoryInfo.isLiveDirectory) {
+            Spacer(modifier = Modifier.height(6.dp))
+            FallbackDirectoryBanner(
+                totalCount = directoryInfo.totalCount,
+                errorMessage = directoryInfo.lastErrorMessage,
+                isSyncing = isSyncingDirectory,
+                onRetry = onSyncDirectory,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
+        }
+
+        val cooldownSeconds = ((rateLimitCooldownUntilMillis - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+        if (cooldownSeconds > 0L) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(WarningAmberSoft)
+                    .border(1.dp, WarningAmber.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("markets_rate_limit_banner"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Outlined.Info, contentDescription = null, tint = WarningAmber, modifier = Modifier.size(16.dp))
+                Text(
+                    text = "Yahoo Finance rate limit (HTTP 429) active — cooling down ~${cooldownSeconds}s. Existing quotes are unchanged; no fabricated prices shown.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -425,6 +465,7 @@ fun MarketsScreen(
                     MarketAssetRow(
                         asset = asset,
                         quote = quotes[asset.symbol],
+                        quoteError = quoteErrors[asset.symbol],
                         isWatchlisted = asset.symbol.uppercase() in watchedSymbols,
                         onClick = { onOpenAsset(asset.symbol) },
                         onToggleWatchlist = { onToggleWatchlist(asset) }

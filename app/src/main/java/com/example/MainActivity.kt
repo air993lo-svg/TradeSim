@@ -195,6 +195,8 @@ private fun TradeSimScaffold(
     val isSyncingDirectory by viewModel.isSyncingDirectory.collectAsStateWithLifecycle()
 
     val quotes by viewModel.quotes.collectAsStateWithLifecycle()
+    val quoteErrors by viewModel.quoteErrors.collectAsStateWithLifecycle()
+    val rateLimitCooldownUntilMillis by viewModel.rateLimitCooldownUntilMillis.collectAsStateWithLifecycle()
     val lastSyncMillis by viewModel.lastSyncMillis.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshingPrices.collectAsStateWithLifecycle()
     val marketSession by viewModel.marketSession.collectAsStateWithLifecycle()
@@ -244,6 +246,7 @@ private fun TradeSimScaffold(
         AssetDetailScreen(
             asset = openDetailAsset,
             quote = quotes[openDetailAsset.symbol],
+            quoteError = quoteErrors[openDetailAsset.symbol],
             position = pos,
             chartState = detailChartState,
             isWatchlisted = watched,
@@ -344,17 +347,20 @@ private fun TradeSimScaffold(
                             metrics = metrics,
                             allAssets = allAssets,
                             quotes = quotes,
+                            quoteErrors = quoteErrors,
                             watchlist = watchlist,
                             customWatchlists = customWatchlists,
                             selectedWatchlistId = selectedWatchlistId,
                             priceAlerts = priceAlerts,
                             pendingOrders = pendingOrders,
                             directoryInfo = directoryInfo,
+                            isSyncingDirectory = isSyncingDirectory,
                             marketSession = marketSession,
                             easternTimeLabel = easternTimeLabel,
                             lastSyncMillis = lastSyncMillis,
                             isRefreshing = isRefreshing,
                             onRefresh = { viewModel.refreshMarketsNow() },
+                            onSyncDirectory = { viewModel.syncNasdaqDirectoryNow() },
                             onSelectWatchlist = { viewModel.selectHomeWatchlist(it) },
                             onOpenAsset = { viewModel.openAssetDetail(it) },
                             onQuickTrade = { sym, side -> viewModel.openTradeFor(sym, side) },
@@ -369,6 +375,8 @@ private fun TradeSimScaffold(
                             pagedAssets = pagedAssets,
                             totalFilteredCount = filteredAssets.size,
                             quotes = quotes,
+                            quoteErrors = quoteErrors,
+                            rateLimitCooldownUntilMillis = rateLimitCooldownUntilMillis,
                             watchlist = watchlist,
                             directoryInfo = directoryInfo,
                             isSyncingDirectory = isSyncingDirectory,
@@ -388,6 +396,7 @@ private fun TradeSimScaffold(
                             selectedSide = tradeSide,
                             allAssets = allAssets,
                             quotes = quotes,
+                            quoteError = quoteErrors[tradeSymbol.uppercase()],
                             profile = profile,
                             positions = positions,
                             pendingOrders = pendingOrders,

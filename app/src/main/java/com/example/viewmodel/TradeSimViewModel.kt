@@ -144,6 +144,8 @@ class TradeSimViewModel(
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
     val quotes: StateFlow<Map<String, AssetQuote>> = marketRepo.quotes
+    val quoteErrors = marketRepo.quoteErrors
+    val rateLimitCooldownUntilMillis = marketRepo.rateLimitCooldownUntilMillis
     val directoryInfo: StateFlow<DirectorySyncInfo> = marketRepo.directoryInfo
     val isSyncingDirectory: StateFlow<Boolean> = marketRepo.isSyncingDirectory
     val allAssets: StateFlow<List<MarketAsset>> = marketRepo.assets
@@ -266,9 +268,15 @@ class TradeSimViewModel(
 
     private fun startLiveMarketPolling() {
         viewModelScope.launch {
+            var pollTick = 0
             while (isActive) {
+                pollTick++
                 _marketSession.value = NasdaqMarketClock.currentSession()
                 _easternTimeLabel.value = NasdaqMarketClock.formattedEasternTime()
+                // Auto-retry Nasdaq directory download if still on fallback seed or cache expired
+                if (pollTick % 4 == 0 && marketRepo.isDirectoryStale()) {
+                    marketRepo.initializeDirectory(forceNetworkSync = false)
+                }
                 refreshActiveQuotes()
                 maybeRecordPortfolioSnapshot()
                 delay(POLL_INTERVAL_MS)
@@ -398,8 +406,11 @@ class TradeSimViewModel(
             marketRepo.initializeDirectory(forceNetworkSync = true)
             val info = marketRepo.directoryInfo.value
             _snackbarEvents.tryEmit(
-                if (info.isLiveDirectory) "Synced ${info.totalCount} Nasdaq listings (${info.etfCount} ETFs)"
-                else "Could not reach Nasdaq Trader; using cached seed"
+                if (info.isLiveDirectory) {
+                    "Synced ${info.totalCount} Nasdaq listings (${info.etfCount} ETFs)"
+                } else {
+                    "Sync failed (${info.lastErrorMessage ?: "offline"}). Showing ${info.totalCount}-item fallback seed."
+                }
             )
             refreshActiveQuotes()
         }

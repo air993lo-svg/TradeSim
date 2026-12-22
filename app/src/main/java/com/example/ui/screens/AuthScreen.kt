@@ -166,8 +166,8 @@ fun AuthScreen(
                 )
                 AuthFeatureRow(
                     icon = Icons.Outlined.Speed,
-                    title = "Stocks, ETFs, Bonds & Crypto",
-                    subtitle = "Fractional market & limit orders with real-time fills"
+                    title = "NASDAQ Stocks & ETFs",
+                    subtitle = "Official Nasdaq directory with fractional market & limit orders"
                 )
                 AuthFeatureRow(
                     icon = Icons.Outlined.Security,

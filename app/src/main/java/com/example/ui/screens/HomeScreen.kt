@@ -54,11 +54,13 @@ import com.example.model.MarketSessionStatus
 import com.example.model.OrderSide
 import com.example.model.PortfolioMetrics
 import com.example.model.PriceAlert
+import com.example.model.QuoteFetchFailure
 import com.example.model.TradeOrder
 import com.example.model.WatchlistItem
 import com.example.ui.components.AssetLogoAvatar
 import com.example.ui.components.ChangePill
 import com.example.ui.components.DataStatusBadge
+import com.example.ui.components.FallbackDirectoryBanner
 import com.example.ui.components.MarketAssetRow
 import com.example.ui.components.NasdaqSessionBadge
 import com.example.ui.components.PaperSimPill
@@ -86,17 +88,20 @@ fun HomeScreen(
     metrics: PortfolioMetrics,
     allAssets: List<MarketAsset>,
     quotes: Map<String, AssetQuote>,
+    quoteErrors: Map<String, QuoteFetchFailure>,
     watchlist: List<WatchlistItem>,
     customWatchlists: List<CustomWatchlist>,
     selectedWatchlistId: String?,
     priceAlerts: List<PriceAlert>,
     pendingOrders: List<TradeOrder>,
     directoryInfo: DirectorySyncInfo,
+    isSyncingDirectory: Boolean,
     marketSession: MarketSessionStatus,
     easternTimeLabel: String,
     lastSyncMillis: Long,
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
+    onSyncDirectory: () -> Unit,
     onSelectWatchlist: (String?) -> Unit,
     onOpenAsset: (String) -> Unit,
     onQuickTrade: (String, OrderSide) -> Unit,
@@ -207,6 +212,18 @@ fun HomeScreen(
                     color = TextMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // Fallback Directory Warning Banner
+        if (!directoryInfo.isLiveDirectory) {
+            item {
+                FallbackDirectoryBanner(
+                    totalCount = directoryInfo.totalCount,
+                    errorMessage = directoryInfo.lastErrorMessage,
+                    isSyncing = isSyncingDirectory,
+                    onRetry = onSyncDirectory
                 )
             }
         }
@@ -496,6 +513,7 @@ fun HomeScreen(
                 MarketAssetRow(
                     asset = asset,
                     quote = quotes[asset.symbol],
+                    quoteError = quoteErrors[asset.symbol],
                     isWatchlisted = asset.symbol.uppercase() in watchedSymbols,
                     onClick = { onOpenAsset(asset.symbol) },
                     onToggleWatchlist = { onToggleWatchlist(asset) }

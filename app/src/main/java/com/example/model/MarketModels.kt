@@ -126,9 +126,32 @@ data class DirectorySyncInfo(
     val delistedCount: Int = 0,
     val fileCreationTime: String = "",
     val lastSyncedMillis: Long = 0L,
-    val sourceLabel: String = "Verified Nasdaq Seed",
-    val isLiveDirectory: Boolean = false
+    val sourceLabel: String = "Verified Nasdaq Seed (Fallback)",
+    val isLiveDirectory: Boolean = false,
+    val lastErrorMessage: String? = null
 )
+
+enum class QuoteErrorType(val badgeLabel: String, val userMessage: String) {
+    RATE_LIMITED("429 LIMIT", "Rate limited by quote provider — retrying shortly"),
+    UNSUPPORTED_SYMBOL("NO FEED", "Symbol not supported by Yahoo Finance"),
+    NO_DATA("NO QUOTE", "No active market price returned"),
+    NETWORK_ERROR("OFFLINE", "Network unavailable — check connection"),
+    HTTP_ERROR("API ERR", "Quote provider returned an error"),
+    PARSE_ERROR("PARSE ERR", "Invalid quote payload received")
+}
+
+data class QuoteFetchFailure(
+    val symbol: String,
+    val errorType: QuoteErrorType,
+    val message: String,
+    val httpCode: Int? = null,
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
+sealed interface QuoteFetchResult {
+    data class Success(val quote: AssetQuote) : QuoteFetchResult
+    data class Failure(val failure: QuoteFetchFailure) : QuoteFetchResult
+}
 
 data class AssetQuote(
     val symbol: String,

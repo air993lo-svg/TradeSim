@@ -1,0 +1,211 @@
+rules_version = '2';
+
+// PRODUCTION SERVER-AUTHORITATIVE RULES
+// Activate ONLY AFTER deploying /functions/ (Cloud Functions v2) on the Firebase Blaze plan.
+// Do NOT replace live firestore.rules until the Android client submits trades via the callable functions
+// (executeMarketOrder, placeLimitOrder, cancelPendingOrder, resetVirtualPortfolio).
+//
+// Guarantees:
+// - Clients can NEVER modify cashBalance, initialBalance, totalRealizedPnL, or totalFeesPaid.
+// - Clients can NEVER create/update/delete positions, orders, or transactions directly.
+// - Server idempotency keys under users/{uid}/idempotency/{key} are completely unreadable/unwritable by clients.
+// - Existing account UIDs, profiles, watchlists, custom watchlists, alerts, and history are preserved as-is.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCategory(cat) {
+      return cat in ['STOCK', 'ETF', 'BOND', 'CRYPTO', 'INDEX'];
+    }
+
+    function isValidAlertCondition(cond) {
+      return cond in ['ABOVE', 'BELOW'];
+    }
+
+    function isValidAlertStatus(status) {
+      return status in ['ACTIVE', 'TRIGGERED', 'DISABLED'];
+    }
+
+    function isNonNegNumber(val) {
+      return val is number && val >= 0 && val <= 1000000000;
+    }
+
+    function isFinitePnL(val) {
+      return val is number && val >= -1000000000 && val <= 1000000000;
+    }
+
+    function isValidWatchlistItem(data) {
+      return data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+             isValidCategory(data.category) &&
+             data.exchange is string && data.exchange.size() >= 1 && data.exchange.size() <= 40 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidCustomWatchlist(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             data.symbols is list && data.symbols.size() <= 100 &&
+             (data.symbols.size() == 0 || data.symbols[0] is string) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPriceAlert(data) {
+      return data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+             data.targetPrice is number && data.targetPrice > 0 && data.targetPrice <= 100000000 &&
+             isValidAlertCondition(data.condition) &&
+             isValidAlertStatus(data.status) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             (!('triggeredAt' in data) || (data.triggeredAt is timestamp && data.triggeredAt <= request.time));
+    }
+
+    function isValidPortfolioSnapshot(data) {
+      return isNonNegNumber(data.totalValue) &&
+             isNonNegNumber(data.cashBalance) &&
+             isNonNegNumber(data.investedValue) &&
+             isFinitePnL(data.unrealizedPnL) &&
+             isFinitePnL(data.realizedPnL) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      // Initial profile provisioning only: strictly zeroed PnL/fees and exact $100,000 start
+      allow create: if isOwner(userId) && isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'cashBalance', 'initialBalance', 'totalRealizedPnL', 'totalFeesPaid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'email', 'displayName', 'cashBalance', 'initialBalance', 'totalRealizedPnL', 'totalFeesPaid', 'createdAt', 'updatedAt']) &&
+                       incoming().cashBalance == 100000 &&
+                       incoming().initialBalance == 100000 &&
+                       incoming().totalRealizedPnL == 0 &&
+                       incoming().totalFeesPaid == 0 &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      // Clients may only update profile metadata; financial ledger fields are Cloud Function-only
+      allow update: if isOwner(userId) && isValidId(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().cashBalance == existing().cashBalance &&
+                       incoming().initialBalance == existing().initialBalance &&
+                       incoming().totalRealizedPnL == existing().totalRealizedPnL &&
+                       incoming().totalFeesPaid == existing().totalFeesPaid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']) &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow delete: if false;
+
+      // Ledger collections: strictly read-only for clients; mutated only by Cloud Functions Admin SDK
+      match /positions/{symbol} {
+        allow get: if isOwner(userId) && isValidId(symbol);
+        allow list: if isOwner(userId);
+        allow write: if false;
+      }
+
+      match /orders/{orderId} {
+        allow get: if isOwner(userId) && isValidId(orderId);
+        allow list: if isOwner(userId);
+        allow write: if false;
+      }
+
+      match /transactions/{transactionId} {
+        allow get: if isOwner(userId) && isValidId(transactionId);
+        allow list: if isOwner(userId);
+        allow write: if false;
+      }
+
+      // Server-only idempotency ledger
+      match /idempotency/{key} {
+        allow read, write: if false;
+      }
+
+      // User preferences & alerts remain directly editable by owner
+      match /watchlist/{symbol} {
+        allow get: if isOwner(userId) && isValidId(symbol);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(symbol) &&
+                         incoming().keys().hasAll(['symbol', 'name', 'category', 'exchange', 'createdAt']) &&
+                         incoming().keys().hasOnly(['symbol', 'name', 'category', 'exchange', 'createdAt']) &&
+                         isValidWatchlistItem(incoming());
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(symbol);
+      }
+
+      match /watchlists/{watchlistId} {
+        allow get: if isOwner(userId) && isValidId(watchlistId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(watchlistId) &&
+                         incoming().keys().hasAll(['name', 'symbols', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['name', 'symbols', 'createdAt', 'updatedAt']) &&
+                         isValidCustomWatchlist(incoming());
+        allow update: if isOwner(userId) && isValidId(watchlistId) &&
+                         isValidCustomWatchlist(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'symbols', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(watchlistId);
+      }
+
+      match /price_alerts/{alertId} {
+        allow get: if isOwner(userId) && isValidId(alertId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(alertId) &&
+                         incoming().keys().hasAll(['symbol', 'name', 'targetPrice', 'condition', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['symbol', 'name', 'targetPrice', 'condition', 'status', 'createdAt', 'updatedAt', 'triggeredAt']) &&
+                         isValidPriceAlert(incoming()) &&
+                         incoming().status == 'ACTIVE';
+        allow update: if isOwner(userId) && isValidId(alertId) &&
+                         isValidPriceAlert(incoming()) &&
+                         incoming().symbol == existing().symbol &&
+                         incoming().name == existing().name &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'triggeredAt', 'updatedAt']) &&
+                            incoming().status == 'TRIGGERED') ||
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                            incoming().status in ['ACTIVE', 'DISABLED']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['targetPrice', 'condition', 'status', 'updatedAt'])
+                         );
+        allow delete: if isOwner(userId) && isValidId(alertId);
+      }
+
+      match /portfolio_snapshots/{snapshotId} {
+        allow get: if isOwner(userId) && isValidId(snapshotId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(snapshotId) &&
+                         incoming().keys().hasAll(['totalValue', 'cashBalance', 'investedValue', 'unrealizedPnL', 'realizedPnL', 'createdAt']) &&
+                         incoming().keys().hasOnly(['totalValue', 'cashBalance', 'investedValue', 'unrealizedPnL', 'realizedPnL', 'createdAt']) &&
+                         isValidPortfolioSnapshot(incoming());
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(snapshotId);
+      }
+    }
+  }
+}

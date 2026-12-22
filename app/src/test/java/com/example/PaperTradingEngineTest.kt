@@ -5,6 +5,9 @@ import com.example.data.PaperTradingEngine
 import com.example.model.AlertCondition
 import com.example.model.AlertStatus
 import com.example.model.AssetCategory
+import com.example.model.AssetQuote
+import com.example.model.DataStatus
+import com.example.model.DirectorySyncInfo
 import com.example.model.MarketSessionStatus
 import com.example.model.NasdaqFallbackSeed
 import com.example.model.NasdaqMarketTier
@@ -17,6 +20,7 @@ import com.example.model.UserProfile
 import com.example.util.NasdaqMarketClock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Calendar
@@ -224,5 +228,68 @@ class PaperTradingEngineTest {
         assertEquals(MarketSessionStatus.AFTER_HOURS, NasdaqMarketClock.currentSession(timeMillis(Calendar.MONDAY, 17, 15)))
         assertEquals(MarketSessionStatus.CLOSED, NasdaqMarketClock.currentSession(timeMillis(Calendar.MONDAY, 21, 0)))
         assertEquals(MarketSessionStatus.CLOSED, NasdaqMarketClock.currentSession(timeMillis(Calendar.SATURDAY, 11, 0)))
+    }
+
+    @Test
+    fun orderValidationRejectsZeroAndNegativeInputsAndPreservesAccountState() {
+        val aapl = seedAsset("AAPL")
+        val existingAccount = UserProfile(
+            userId = "original-google-uid",
+            email = "trader@example.com",
+            displayName = "Original Trader",
+            cashBalance = 75_000.0,
+            totalRealizedPnL = 1_250.0,
+            totalFeesPaid = 12.5
+        )
+
+        val zeroQty = PaperTradingEngine.computeFill(existingAccount, null, aapl, OrderSide.BUY, 0.0, 200.0)
+        assertTrue(zeroQty.isFailure)
+
+        val negQty = PaperTradingEngine.computeFill(existingAccount, null, aapl, OrderSide.BUY, -5.0, 200.0)
+        assertTrue(negQty.isFailure)
+
+        val zeroPrice = PaperTradingEngine.computeFill(existingAccount, null, aapl, OrderSide.BUY, 1.0, 0.0)
+        assertTrue(zeroPrice.isFailure)
+
+        // Portfolio calculation preserves existing UID, cash balance, realized PnL, and fees
+        val positions = listOf(Position(symbol = "AAPL", quantity = 100.0, averageCost = 200.0, totalCostBasis = 20_000.0))
+        val quotes = mapOf(
+            "AAPL" to AssetQuote(
+                symbol = "AAPL",
+                price = 250.0,
+                previousClose = 245.0,
+                change = 5.0,
+                changePercent = (5.0 / 245.0) * 100.0,
+                dayHigh = 252.0,
+                dayLow = 244.0,
+                volume = 1_000_000.0,
+                provider = "Yahoo Finance",
+                dataStatus = DataStatus.DELAYED,
+                marketSession = MarketSessionStatus.OPEN,
+                lastUpdatedMillis = 1_735_000_000_000L
+            )
+        )
+        val metrics = PaperTradingEngine.calculatePortfolioMetrics(existingAccount, positions, quotes)
+        assertEquals(75_000.0, metrics.cashBalance, 1e-6)
+        assertEquals(25_000.0, metrics.investedValue, 1e-6)
+        assertEquals(100_000.0, metrics.totalValue, 1e-6)
+        assertEquals(5_000.0, metrics.unrealizedPnL, 1e-6)
+        assertEquals(500.0, metrics.dailyPnL, 1e-6)
+        assertEquals(1_250.0, metrics.realizedPnL, 1e-6)
+        assertEquals(12.5, metrics.totalFeesPaid, 1e-6)
+    }
+
+    @Test
+    fun fallbackDirectoryMetadataCarriesWarningReason() {
+        val fallback = DirectorySyncInfo(
+            totalCount = NasdaqFallbackSeed.assets.size,
+            stockCount = NasdaqFallbackSeed.assets.count { !it.isEtf },
+            etfCount = NasdaqFallbackSeed.assets.count { it.isEtf },
+            isLiveDirectory = false,
+            lastErrorMessage = "HTTP 503"
+        )
+        assertFalse(fallback.isLiveDirectory)
+        assertNotNull(fallback.lastErrorMessage)
+        assertEquals("HTTP 503", fallback.lastErrorMessage)
     }
 }

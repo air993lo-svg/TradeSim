@@ -17,11 +17,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +39,7 @@ import com.example.model.DataStatus
 import com.example.model.MarketAsset
 import com.example.model.MarketSessionStatus
 import com.example.model.NasdaqMarketTier
+import com.example.model.QuoteFetchFailure
 import com.example.ui.theme.AccentBlue
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.AccentPurple
@@ -151,6 +154,60 @@ fun NasdaqTierBadge(tier: NasdaqMarketTier, modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun FallbackDirectoryBanner(
+    totalCount: Int,
+    errorMessage: String?,
+    isSyncing: Boolean,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(WarningAmberSoft)
+            .border(1.dp, WarningAmber.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+            .testTag("fallback_directory_warning"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Warning,
+            contentDescription = "Fallback directory warning",
+            tint = WarningAmber,
+            modifier = Modifier.size(18.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Showing fallback seed ($totalCount Nasdaq items)",
+                style = MaterialTheme.typography.labelLarge,
+                color = WarningAmber
+            )
+            Text(
+                text = errorMessage?.let { "Official directory failed: $it" }
+                    ?: "Could not download nasdaqlisted.txt yet.",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        TextButton(
+            onClick = onRetry,
+            enabled = !isSyncing,
+            modifier = Modifier.testTag("fallback_retry_button")
+        ) {
+            Text(
+                text = if (isSyncing) "Syncing…" else "Retry",
+                color = WarningAmber,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
 fun PaperSimPill(modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
@@ -227,13 +284,14 @@ fun MarketAssetRow(
     isWatchlisted: Boolean,
     onClick: () -> Unit,
     onToggleWatchlist: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    quoteError: QuoteFetchFailure? = null
 ) {
     val hasValidQuote = quote != null && quote.price > 0.0
     val changePct = quote?.changePercent ?: 0.0
     val isPositive = changePct >= 0.0
     val sparkValues = quote?.sparkline.orEmpty()
-    val status = quote?.dataStatus ?: DataStatus.REFERENCE
+    val status = quote?.dataStatus ?: if (quoteError != null) DataStatus.UNAVAILABLE else DataStatus.REFERENCE
 
     Row(
         modifier = modifier
@@ -295,6 +353,12 @@ fun MarketAssetRow(
             Spacer(modifier = Modifier.height(3.dp))
             if (hasValidQuote) {
                 ChangePill(changePercent = changePct)
+            } else if (quoteError != null) {
+                Text(
+                    text = quoteError.errorType.badgeLabel,
+                    style = monoStyle(9f, FontWeight.Bold),
+                    color = BearRed
+                )
             } else {
                 Text(
                     text = if (asset.isEtf) "ETF" else "NASDAQ",

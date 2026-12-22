@@ -62,6 +62,7 @@ import com.example.model.NasdaqFallbackSeed
 import com.example.model.OrderSide
 import com.example.model.OrderType
 import com.example.model.Position
+import com.example.model.QuoteFetchFailure
 import com.example.model.TradeOrder
 import com.example.model.UserProfile
 import com.example.ui.components.AssetLogoAvatar
@@ -92,6 +93,7 @@ fun TradeScreen(
     selectedSide: OrderSide,
     allAssets: List<MarketAsset>,
     quotes: Map<String, AssetQuote>,
+    quoteError: QuoteFetchFailure? = null,
     profile: UserProfile?,
     positions: List<Position>,
     pendingOrders: List<TradeOrder>,
@@ -199,7 +201,9 @@ fun TradeScreen(
                             tint = TextSecondary,
                             modifier = Modifier.size(20.dp)
                         )
-                        DataStatusBadge(status = quote?.dataStatus ?: DataStatus.REFERENCE)
+                        DataStatusBadge(
+                            status = quote?.dataStatus ?: if (quoteError != null) DataStatus.UNAVAILABLE else DataStatus.REFERENCE
+                        )
                     }
                     Text(
                         text = "${asset.name} • ${asset.exchange}",
@@ -217,6 +221,8 @@ fun TradeScreen(
                     )
                     if (hasQuote) {
                         ChangePill(changePercent = quote!!.changePercent)
+                    } else if (quoteError != null) {
+                        Text(quoteError.errorType.badgeLabel, style = monoStyle(9.5f, FontWeight.Bold), color = BearRed)
                     } else {
                         Text("Loading quote", style = monoStyle(9.5f), color = TextMuted)
                     }
@@ -450,9 +456,11 @@ fun TradeScreen(
 
                 if (orderType == OrderType.MARKET && !hasQuote) {
                     Text(
-                        text = "Waiting for valid Yahoo Finance quote for ${asset.symbol} before executing a market order.",
+                        text = quoteError?.message
+                            ?: "Waiting for valid Yahoo Finance quote for ${asset.symbol} before executing a market order.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = WarningAmber
+                        color = if (quoteError != null) BearRed else WarningAmber,
+                        modifier = Modifier.testTag("trade_quote_error_message")
                     )
                 } else {
                     preview.validationError?.let { err ->

@@ -24,6 +24,11 @@ class NasdaqDirectoryProvider(
         val info: DirectorySyncInfo
     )
 
+    data class NetworkSyncAttempt(
+        val outcome: SyncOutcome?,
+        val errorMessage: String? = null
+    )
+
     suspend fun loadCachedOrFallback(): SyncOutcome = withContext(Dispatchers.IO) {
         val cachedText = try {
             cacheFile?.takeIf { it.exists() && it.length() > 100L }?.readText()
@@ -46,7 +51,8 @@ class NasdaqDirectoryProvider(
                         fileCreationTime = parsed.fileCreationTime.ifBlank { meta.optString("fileCreationTime") },
                         lastSyncedMillis = meta.optLong("lastSyncedMillis", 0L),
                         sourceLabel = "Nasdaq Trader Directory (Cached)",
-                        isLiveDirectory = true
+                        isLiveDirectory = true,
+                        lastErrorMessage = null
                     )
                 )
             }
@@ -63,31 +69,37 @@ class NasdaqDirectoryProvider(
                 delistedCount = 0,
                 fileCreationTime = "",
                 lastSyncedMillis = 0L,
-                sourceLabel = "Verified Nasdaq Seed",
-                isLiveDirectory = false
+                sourceLabel = "Fallback Seed (Offline)",
+                isLiveDirectory = false,
+                lastErrorMessage = null
             )
         )
     }
 
-    suspend fun syncFromNasdaqTrader(previousSymbols: Set<String>): SyncOutcome? =
+    suspend fun syncFromNasdaqTrader(previousSymbols: Set<String>): NetworkSyncAttempt =
         withContext(Dispatchers.IO) {
             try {
                 val request = Request.Builder()
                     .url(NASDAQ_DIRECTORY_URL)
                     .header("User-Agent", "TradeSim-Android/2.0 (Educational Simulator)")
-                    .header("Accept", "text/plain")
+                    .header("Accept", "text/plain,*/*")
                     .build()
 
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
-                        Log.w(TAG, "Nasdaq directory HTTP ${response.code}")
-                        return@withContext null
+                        val err = "Nasdaq Trader returned HTTP ${response.code}"
+                        Log.w(TAG, err)
+                        return@withContext NetworkSyncAttempt(null, err)
                     }
-                    val body = response.body?.string() ?: return@withContext null
+                    val body = response.body?.string()
+                    if (body.isNullOrBlank()) {
+                        return@withContext NetworkSyncAttempt(null, "Nasdaq Trader returned an empty response")
+                    }
                     val parsed = NasdaqDirectoryParser.parse(body)
                     if (parsed.assets.size < 100) {
-                        Log.w(TAG, "Unexpected small Nasdaq directory payload: ${parsed.assets.size}")
-                        return@withContext null
+                        val err = "Unexpected Nasdaq payload size (${parsed.assets.size} rows)"
+                        Log.w(TAG, err)
+                        return@withContext NetworkSyncAttempt(null, err)
                     }
 
                     val newSymbols = parsed.assets.map { it.symbol }.toSet()
@@ -109,24 +121,28 @@ class NasdaqDirectoryProvider(
                         Log.w(TAG, "Failed writing Nasdaq directory cache: ${e.message}")
                     }
 
-                    SyncOutcome(
-                        assets = parsed.assets,
-                        info = DirectorySyncInfo(
-                            totalCount = parsed.assets.size,
-                            stockCount = parsed.assets.count { !it.isEtf },
-                            etfCount = parsed.assets.count { it.isEtf },
-                            newListingsCount = addedCount,
-                            delistedCount = removedCount,
-                            fileCreationTime = parsed.fileCreationTime,
-                            lastSyncedMillis = now,
-                            sourceLabel = "Nasdaq Trader Symbol Directory",
-                            isLiveDirectory = true
+                    NetworkSyncAttempt(
+                        outcome = SyncOutcome(
+                            assets = parsed.assets,
+                            info = DirectorySyncInfo(
+                                totalCount = parsed.assets.size,
+                                stockCount = parsed.assets.count { !it.isEtf },
+                                etfCount = parsed.assets.count { it.isEtf },
+                                newListingsCount = addedCount,
+                                delistedCount = removedCount,
+                                fileCreationTime = parsed.fileCreationTime,
+                                lastSyncedMillis = now,
+                                sourceLabel = "Nasdaq Trader Symbol Directory",
+                                isLiveDirectory = true,
+                                lastErrorMessage = null
+                            )
                         )
                     )
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Failed syncing Nasdaq directory: ${e.message}")
-                null
+                val err = e.localizedMessage?.take(120) ?: "Unable to reach nasdaqtrader.com"
+                Log.w(TAG, "Failed syncing Nasdaq directory: $err")
+                NetworkSyncAttempt(null, err)
             }
         }
 

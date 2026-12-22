@@ -64,6 +64,7 @@ import com.example.model.DataStatus
 import com.example.model.MarketAsset
 import com.example.model.OrderSide
 import com.example.model.Position
+import com.example.model.QuoteFetchFailure
 import com.example.ui.components.ChangePill
 import com.example.ui.components.DataStatusBadge
 import com.example.ui.components.InteractiveMarketChart
@@ -90,6 +91,7 @@ import com.example.viewmodel.ChartState
 fun AssetDetailScreen(
     asset: MarketAsset,
     quote: AssetQuote?,
+    quoteError: QuoteFetchFailure? = null,
     position: Position?,
     chartState: ChartState,
     isWatchlisted: Boolean,
@@ -140,7 +142,9 @@ fun AssetDetailScreen(
                 ) {
                     Text(asset.symbol, style = MaterialTheme.typography.titleLarge, color = TextPrimary)
                     NasdaqTierBadge(tier = asset.marketTier)
-                    DataStatusBadge(status = quote?.dataStatus ?: DataStatus.REFERENCE)
+                    DataStatusBadge(
+                        status = quote?.dataStatus ?: if (quoteError != null) DataStatus.UNAVAILABLE else DataStatus.REFERENCE
+                    )
                 }
                 Text(
                     "${asset.name} • ${asset.exchange}",
@@ -220,9 +224,11 @@ fun AssetDetailScreen(
                         }
                     } else {
                         Text(
-                            text = "Quote unavailable or loading from Yahoo Finance delayed feed.",
+                            text = quoteError?.message
+                                ?: "Quote unavailable or loading from Yahoo Finance delayed feed.",
                             style = MaterialTheme.typography.labelSmall,
-                            color = WarningAmber
+                            color = if (quoteError != null) BearRed else WarningAmber,
+                            modifier = Modifier.testTag("detail_quote_error_message")
                         )
                     }
                 }

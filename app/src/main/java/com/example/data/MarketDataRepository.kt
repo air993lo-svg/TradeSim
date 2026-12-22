@@ -12,6 +12,9 @@ import com.example.model.MarketAsset
 import com.example.model.MarketSortOption
 import com.example.model.NasdaqFallbackSeed
 import com.example.model.NasdaqMarketTier
+import com.example.model.QuoteErrorType
+import com.example.model.QuoteFetchFailure
+import com.example.model.QuoteFetchResult
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -50,7 +53,8 @@ class MarketDataRepository(
             totalCount = NasdaqFallbackSeed.assets.size,
             stockCount = NasdaqFallbackSeed.assets.count { !it.isEtf },
             etfCount = NasdaqFallbackSeed.assets.count { it.isEtf },
-            sourceLabel = "Verified Nasdaq Seed"
+            sourceLabel = "Fallback Seed (Offline)",
+            isLiveDirectory = false
         )
     )
     val directoryInfo: StateFlow<DirectorySyncInfo> = _directoryInfo.asStateFlow()
@@ -60,6 +64,12 @@ class MarketDataRepository(
 
     private val _quotes = MutableStateFlow<Map<String, AssetQuote>>(emptyMap())
     val quotes: StateFlow<Map<String, AssetQuote>> = _quotes.asStateFlow()
+
+    private val _quoteErrors = MutableStateFlow<Map<String, QuoteFetchFailure>>(emptyMap())
+    val quoteErrors: StateFlow<Map<String, QuoteFetchFailure>> = _quoteErrors.asStateFlow()
+
+    private val _rateLimitCooldownUntilMillis = MutableStateFlow(0L)
+    val rateLimitCooldownUntilMillis: StateFlow<Long> = _rateLimitCooldownUntilMillis.asStateFlow()
 
     private val _lastGlobalSyncMillis = MutableStateFlow(0L)
     val lastGlobalSyncMillis: StateFlow<Long> = _lastGlobalSyncMillis.asStateFlow()
@@ -72,6 +82,12 @@ class MarketDataRepository(
     fun findBySymbol(symbol: String): MarketAsset? =
         assetIndex[symbol.trim().uppercase()]
 
+    fun isDirectoryStale(): Boolean {
+        val info = _directoryInfo.value
+        if (!info.isLiveDirectory) return true
+        return (System.currentTimeMillis() - info.lastSyncedMillis) > DIRECTORY_TTL_MS
+    }
+
     suspend fun initializeDirectory(forceNetworkSync: Boolean = false) {
         if (_isSyncingDirectory.value) return
         _isSyncingDirectory.value = true
@@ -83,9 +99,13 @@ class MarketDataRepository(
             val needsSync = forceNetworkSync || !cached.info.isLiveDirectory || ageMillis > DIRECTORY_TTL_MS
             if (needsSync) {
                 val previousSymbols = cached.assets.map { it.symbol }.toSet()
-                val fresh = directoryProvider.syncFromNasdaqTrader(previousSymbols)
-                if (fresh != null) {
-                    applyDirectory(fresh.assets, fresh.info)
+                val attempt = directoryProvider.syncFromNasdaqTrader(previousSymbols)
+                if (attempt.outcome != null) {
+                    applyDirectory(attempt.outcome.assets, attempt.outcome.info)
+                } else {
+                    _directoryInfo.value = _directoryInfo.value.copy(
+                        lastErrorMessage = attempt.errorMessage ?: "Unable to reach nasdaqtrader.com"
+                    )
                 }
             }
         } finally {
@@ -129,7 +149,6 @@ class MarketDataRepository(
             }
         }
 
-        // Smart ranking when searching, otherwise respect chosen sort
         if (trimmed.isNotEmpty() && sortOption == MarketSortOption.TICKER_ASC) {
             return filtered.sortedWith(
                 compareBy<MarketAsset> {
@@ -156,12 +175,16 @@ class MarketDataRepository(
 
     /**
      * Fetches quotes ONLY for the requested set of visible/active symbols (pagination-safe).
-     * Never invents or generates fake prices when a provider fails.
+     * Never invents or generates fake prices when a provider fails; records typed QuoteFetchFailure instead.
      */
     suspend fun refreshQuotes(targetSymbols: Collection<String>): Map<String, AssetQuote> =
         coroutineScope {
             val cleanSymbols = targetSymbols.map { it.trim().uppercase() }.distinct().take(40)
             if (cleanSymbols.isEmpty()) return@coroutineScope _quotes.value
+            val now = System.currentTimeMillis()
+            if (now < _rateLimitCooldownUntilMillis.value) {
+                return@coroutineScope _quotes.value
+            }
 
             _isRefreshing.value = true
             try {
@@ -171,31 +194,58 @@ class MarketDataRepository(
                     async {
                         semaphore.withPermit {
                             val provider = providers.firstOrNull { it.supports(asset) }
-                            val fetched = provider?.fetchQuote(asset)
-                            asset.symbol to fetched
+                            val result = provider?.fetchQuoteResult(asset)
+                                ?: QuoteFetchResult.Failure(
+                                    QuoteFetchFailure(
+                                        symbol = asset.symbol,
+                                        errorType = QuoteErrorType.UNSUPPORTED_SYMBOL,
+                                        message = "No market data provider supports ${asset.symbol}."
+                                    )
+                                )
+                            asset.symbol to result
                         }
                     }
                 }.awaitAll()
 
                 val currentMap = _quotes.value.toMutableMap()
+                val errorMap = _quoteErrors.value.toMutableMap()
                 var anyFresh = false
-                for ((symbol, fetched) in updatedEntries) {
-                    if (fetched != null) {
-                        val existingSpark = currentMap[symbol]?.sparkline.orEmpty()
-                        currentMap[symbol] = if (fetched.sparkline.isEmpty() && existingSpark.isNotEmpty()) {
-                            fetched.copy(sparkline = existingSpark)
-                        } else {
-                            fetched
+                var hitRateLimit = false
+
+                for ((symbol, result) in updatedEntries) {
+                    when (result) {
+                        is QuoteFetchResult.Success -> {
+                            val fetched = result.quote
+                            val existingSpark = currentMap[symbol]?.sparkline.orEmpty()
+                            currentMap[symbol] = if (fetched.sparkline.isEmpty() && existingSpark.isNotEmpty()) {
+                                fetched.copy(sparkline = existingSpark)
+                            } else {
+                                fetched
+                            }
+                            errorMap.remove(symbol)
+                            anyFresh = true
                         }
-                        anyFresh = true
-                    } else {
-                        val prev = currentMap[symbol]
-                        if (prev != null && (prev.dataStatus == DataStatus.LIVE || prev.dataStatus == DataStatus.DELAYED)) {
-                            currentMap[symbol] = prev.copy(dataStatus = DataStatus.CACHED)
+                        is QuoteFetchResult.Failure -> {
+                            errorMap[symbol] = result.failure
+                            if (result.failure.errorType == QuoteErrorType.RATE_LIMITED) {
+                                hitRateLimit = true
+                            }
+                            val prev = currentMap[symbol]
+                            if (prev != null && (prev.dataStatus == DataStatus.LIVE || prev.dataStatus == DataStatus.DELAYED)) {
+                                currentMap[symbol] = prev.copy(dataStatus = DataStatus.CACHED)
+                            }
                         }
                     }
                 }
+
+                if (hitRateLimit) {
+                    _rateLimitCooldownUntilMillis.value = System.currentTimeMillis() + RATE_LIMIT_COOLDOWN_MS
+                } else if (anyFresh) {
+                    _rateLimitCooldownUntilMillis.value = 0L
+                }
+
                 _quotes.value = currentMap
+                _quoteErrors.value = errorMap
                 if (anyFresh) _lastGlobalSyncMillis.value = System.currentTimeMillis()
                 currentMap
             } finally {
@@ -206,21 +256,35 @@ class MarketDataRepository(
     suspend fun refreshSingleQuote(symbol: String): AssetQuote? {
         val asset = findBySymbol(symbol) ?: return null
         val provider = providers.firstOrNull { it.supports(asset) } ?: return null
-        val fetched = provider.fetchQuote(asset)
         val currentMap = _quotes.value.toMutableMap()
-        if (fetched != null) {
-            val prevSpark = currentMap[asset.symbol]?.sparkline.orEmpty()
-            val merged = if (fetched.sparkline.isEmpty() && prevSpark.isNotEmpty()) {
-                fetched.copy(sparkline = prevSpark)
-            } else {
-                fetched
+        val errorMap = _quoteErrors.value.toMutableMap()
+
+        when (val result = provider.fetchQuoteResult(asset)) {
+            is QuoteFetchResult.Success -> {
+                val fetched = result.quote
+                val prevSpark = currentMap[asset.symbol]?.sparkline.orEmpty()
+                val merged = if (fetched.sparkline.isEmpty() && prevSpark.isNotEmpty()) {
+                    fetched.copy(sparkline = prevSpark)
+                } else {
+                    fetched
+                }
+                currentMap[asset.symbol] = merged
+                errorMap.remove(asset.symbol)
+                _quotes.value = currentMap
+                _quoteErrors.value = errorMap
+                _rateLimitCooldownUntilMillis.value = 0L
+                _lastGlobalSyncMillis.value = System.currentTimeMillis()
+                return merged
             }
-            currentMap[asset.symbol] = merged
-            _quotes.value = currentMap
-            _lastGlobalSyncMillis.value = System.currentTimeMillis()
-            return merged
+            is QuoteFetchResult.Failure -> {
+                errorMap[asset.symbol] = result.failure
+                _quoteErrors.value = errorMap
+                if (result.failure.errorType == QuoteErrorType.RATE_LIMITED) {
+                    _rateLimitCooldownUntilMillis.value = System.currentTimeMillis() + RATE_LIMIT_COOLDOWN_MS
+                }
+                return currentMap[asset.symbol]
+            }
         }
-        return currentMap[asset.symbol]
     }
 
     data class CandleResult(
@@ -275,13 +339,14 @@ class MarketDataRepository(
     }
 
     fun getProviderSummary(): List<Pair<String, String>> = listOf(
-        "Nasdaq Trader Symbol Directory" to "Official listing feed (nasdaqlisted.txt) for Nasdaq Stocks & ETFs",
-        "Yahoo Finance Chart v8" to "Quotes & 1m–1M OHLCV history (strictly tagged DELAYED, not guaranteed real-time)",
+        "Nasdaq Trader Symbol Directory" to "Official listing feed (nasdaqlisted.txt) for Nasdaq Stocks & ETFs with 12h auto-refresh & offline cache",
+        "Yahoo Finance Chart v8" to "Quotes & 1m–1M OHLCV history (strictly tagged DELAYED, 429 rate-limit backoff, explicit errors)",
         "TradingView Embed Widget" to "Optional interactive NASDAQ chart overlay on Asset Detail",
         "Licensed Data Extensions" to "Ready for Finnhub / Polygon / Nasdaq Data Link API keys in future builds"
     )
 
     companion object {
         private const val DIRECTORY_TTL_MS = 12L * 60L * 60L * 1000L // 12 hours
+        private const val RATE_LIMIT_COOLDOWN_MS = 45_000L // 45s cooldown after HTTP 429
     }
 }
