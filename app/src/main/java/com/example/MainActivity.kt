@@ -49,6 +49,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import coil.Coil
+import com.example.data.AssetLogoProvider
 import com.example.data.MarketDataRepository
 import com.example.data.TradingRepository
 import com.example.data.local.TradeSimDatabase
@@ -74,6 +76,7 @@ import com.example.viewmodel.TradeSimViewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Coil.setImageLoader { AssetLogoProvider.getOrCreateImageLoader(applicationContext) }
         enableEdgeToEdge()
         setContent {
             TradeSimTheme {
@@ -374,6 +377,9 @@ private fun TradeSimScaffold(
                             isSyncingDirectory = isSyncingDirectory,
                             customWatchlists = customWatchlists,
                             priceAlerts = priceAlerts,
+                            assetCategoryBySymbol = remember(allAssets) {
+                                allAssets.associate { it.symbol.uppercase() to it.category }
+                            },
                             notificationsEnabled = notificationsEnabled,
                             providers = viewModel.marketRepo.getProviderSummary(),
                             isResetting = isResetting,

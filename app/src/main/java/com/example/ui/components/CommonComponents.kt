@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -25,14 +27,28 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import com.example.data.AssetLogoProvider
 import com.example.model.AssetCategory
 import com.example.model.AssetQuote
 import com.example.model.DataStatus
@@ -48,6 +64,8 @@ import com.example.ui.theme.BearRedSoft
 import com.example.ui.theme.BullEmerald
 import com.example.ui.theme.BullEmeraldSoft
 import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.LogoPlateLight
+import com.example.ui.theme.ObsidianCanvas
 import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
@@ -253,26 +271,130 @@ fun ChangePill(changePercent: Double, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun AssetLogoAvatar(symbol: String, category: AssetCategory, modifier: Modifier = Modifier) {
+fun AssetLogoAvatar(
+    symbol: String,
+    category: AssetCategory,
+    modifier: Modifier = Modifier,
+    size: Dp = 40.dp
+) {
+    val context = LocalContext.current
+    val normalizedSymbol = remember(symbol) { symbol.trim().uppercase() }
+    val logoUrl = remember(normalizedSymbol) {
+        AssetLogoProvider.buildLogoUrl(normalizedSymbol, sizePx = 128)
+    }
+    val initial = remember(normalizedSymbol) {
+        AssetLogoProvider.fallbackInitial(normalizedSymbol)
+    }
     val tint = when (category) {
         AssetCategory.STOCK -> AccentBlue
         AssetCategory.ETF -> AccentCyan
         AssetCategory.BOND -> AccentPurple
     }
-    val label = symbol.substringBefore(".").take(4)
+    var isLogoLoaded by remember(logoUrl) { mutableStateOf(false) }
+
+    val imageRequest = remember(logoUrl, context) {
+        logoUrl?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .crossfade(true)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .memoryCacheKey("logo_$normalizedSymbol")
+                .diskCacheKey("logo_$normalizedSymbol")
+                .build()
+        }
+    }
+
+    val containerBg = if (isLogoLoaded) LogoPlateLight else tint.copy(alpha = 0.16f)
+    val borderColor = if (isLogoLoaded) HairlineBorder.copy(alpha = 0.45f) else tint.copy(alpha = 0.36f)
+    val logoInnerPadding = (size * 0.14f).coerceIn(3.dp, 6.dp)
+    val initialFontSp = (size.value * 0.42f).coerceIn(11f, 19f)
+    val showEtfBadge = category == AssetCategory.ETF && !isLogoLoaded && size >= 28.dp
+
     Box(
         modifier = modifier
-            .size(40.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(tint.copy(alpha = 0.16f))
-            .border(1.dp, tint.copy(alpha = 0.32f), RoundedCornerShape(12.dp)),
+            .size(size)
+            .testTag("asset_logo_$normalizedSymbol")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .background(containerBg)
+                .border(1.dp, borderColor, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!isLogoLoaded) {
+                Text(
+                    text = initial,
+                    style = monoStyle(initialFontSp, FontWeight.Bold),
+                    color = tint,
+                    maxLines = 1
+                )
+            }
+
+            if (imageRequest != null) {
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = if (category == AssetCategory.ETF) {
+                        "$normalizedSymbol ETF logo"
+                    } else {
+                        "$normalizedSymbol company logo"
+                    },
+                    contentScale = ContentScale.Fit,
+                    onSuccess = { isLogoLoaded = true },
+                    onError = { isLogoLoaded = false },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(logoInnerPadding)
+                        .clip(CircleShape)
+                )
+            }
+        }
+
+        if (showEtfBadge) {
+            val badgeSize = (size * 0.38f).coerceIn(12.dp, 16.dp)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(badgeSize)
+                    .clip(CircleShape)
+                    .background(ObsidianCanvas)
+                    .border(1.dp, AccentCyan.copy(alpha = 0.7f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Layers,
+                    contentDescription = "ETF fund icon",
+                    tint = AccentCyan,
+                    modifier = Modifier.size(badgeSize * 0.65f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun LogoAttributionFooter(modifier: Modifier = Modifier) {
+    val uriHandler = LocalUriHandler.current
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = label,
-            style = monoStyle(if (label.length >= 4) 10f else 11.5f, FontWeight.Bold, 0.1f),
-            color = tint,
-            maxLines = 1
+            text = AssetLogoProvider.ATTRIBUTION_LABEL,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 12.sp,
+                textDecoration = TextDecoration.Underline
+            ),
+            color = TextMuted,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { uriHandler.openUri(AssetLogoProvider.ATTRIBUTION_URL) }
+                .padding(horizontal = 12.dp, vertical = 14.dp)
+                .testTag("logo_attribution_link")
         )
     }
 }

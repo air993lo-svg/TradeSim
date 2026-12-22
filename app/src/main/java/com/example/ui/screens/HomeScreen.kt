@@ -61,6 +61,7 @@ import com.example.ui.components.AssetLogoAvatar
 import com.example.ui.components.ChangePill
 import com.example.ui.components.DataStatusBadge
 import com.example.ui.components.FallbackDirectoryBanner
+import com.example.ui.components.LogoAttributionFooter
 import com.example.ui.components.MarketAssetRow
 import com.example.ui.components.NasdaqSessionBadge
 import com.example.ui.components.PaperSimPill
@@ -521,6 +522,7 @@ fun HomeScreen(
             }
         }
 
+        item { LogoAttributionFooter() }
         item { Spacer(modifier = Modifier.height(8.dp)) }
     }
 }
@@ -563,7 +565,7 @@ private fun MoverChipCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AssetLogoAvatar(symbol = asset.symbol, category = asset.category, modifier = Modifier.size(32.dp))
+            AssetLogoAvatar(symbol = asset.symbol, category = asset.category, size = 32.dp)
             if (quote != null) DataStatusBadge(status = quote.dataStatus)
         }
         Spacer(modifier = Modifier.height(10.dp))
@@ -615,6 +617,12 @@ fun PendingOrderCompactRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
+        AssetLogoAvatar(
+            symbol = order.symbol,
+            category = order.assetCategory(),
+            size = 34.dp
+        )
+        Spacer(modifier = Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(

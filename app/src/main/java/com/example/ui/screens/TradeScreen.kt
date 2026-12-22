@@ -69,6 +69,7 @@ import com.example.ui.components.AssetLogoAvatar
 import com.example.ui.components.ChangePill
 import com.example.ui.components.DataStatusBadge
 import com.example.ui.components.InteractiveMarketChart
+import com.example.ui.components.LogoAttributionFooter
 import com.example.ui.components.NasdaqTierBadge
 import com.example.ui.components.PaperSimPill
 import com.example.ui.theme.AccentCyan
@@ -521,6 +522,7 @@ fun TradeScreen(
             }
         }
 
+        item { LogoAttributionFooter() }
         item { Spacer(modifier = Modifier.height(8.dp)) }
     }
 
@@ -591,6 +593,12 @@ private fun SearchableNasdaqPickerDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            AssetLogoAvatar(
+                                symbol = itemAsset.symbol,
+                                category = itemAsset.category,
+                                size = 34.dp
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(itemAsset.symbol, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = TextPrimary)

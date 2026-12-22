@@ -65,9 +65,11 @@ import com.example.model.MarketAsset
 import com.example.model.OrderSide
 import com.example.model.Position
 import com.example.model.QuoteFetchFailure
+import com.example.ui.components.AssetLogoAvatar
 import com.example.ui.components.ChangePill
 import com.example.ui.components.DataStatusBadge
 import com.example.ui.components.InteractiveMarketChart
+import com.example.ui.components.LogoAttributionFooter
 import com.example.ui.components.NasdaqTierBadge
 import com.example.ui.components.TradingViewEmbedChart
 import com.example.ui.theme.AccentBlue
@@ -135,6 +137,12 @@ fun AssetDetailScreen(
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
             }
+            AssetLogoAvatar(
+                symbol = asset.symbol,
+                category = asset.category,
+                size = 38.dp
+            )
+            Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -427,6 +435,7 @@ fun AssetDetailScreen(
                     )
                 }
             }
+            item { LogoAttributionFooter() }
         }
 
         // Sticky Bottom BUY / SELL Action Bar

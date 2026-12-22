@@ -342,6 +342,7 @@ class MarketDataRepository(
         "Nasdaq Trader Symbol Directory" to "Official listing feed (nasdaqlisted.txt) for Nasdaq Stocks & ETFs with 12h auto-refresh & offline cache",
         "Yahoo Finance Chart v8" to "Quotes & 1m–1M OHLCV history (strictly tagged DELAYED, 429 rate-limit backoff, explicit errors)",
         "TradingView Embed Widget" to "Optional interactive NASDAQ chart overlay on Asset Detail",
+        "Elbstream Logo API" to "Stock & ETF brand logos cached locally on device (Logos provided by Elbstream — elbstream.com)",
         "Licensed Data Extensions" to "Ready for Finnhub / Polygon / Nasdaq Data Link API keys in future builds"
     )
 

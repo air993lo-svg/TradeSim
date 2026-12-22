@@ -48,6 +48,7 @@ import com.example.model.TransactionRecord
 import com.example.model.UserProfile
 import com.example.ui.components.AssetLogoAvatar
 import com.example.ui.components.ChangePill
+import com.example.ui.components.LogoAttributionFooter
 import com.example.ui.components.PaperSimPill
 import com.example.ui.components.PortfolioAllocationChart
 import com.example.ui.components.PortfolioPerformanceChart
@@ -380,6 +381,12 @@ fun PortfolioScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            AssetLogoAvatar(
+                                symbol = order.symbol,
+                                category = order.assetCategory(),
+                                size = 36.dp
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
@@ -435,6 +442,12 @@ fun PortfolioScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            AssetLogoAvatar(
+                                symbol = tx.symbol,
+                                category = tx.assetCategory(),
+                                size = 36.dp
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     "${tx.side} ${Formatters.formatQuantity(tx.quantity)} ${tx.symbol}",
@@ -472,6 +485,7 @@ fun PortfolioScreen(
             }
         }
 
+        item { LogoAttributionFooter() }
         item { Spacer(modifier = Modifier.height(8.dp)) }
     }
 }

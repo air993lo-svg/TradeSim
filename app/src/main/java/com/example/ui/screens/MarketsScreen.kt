@@ -68,6 +68,7 @@ import com.example.model.NasdaqMarketTier
 import com.example.model.QuoteFetchFailure
 import com.example.model.WatchlistItem
 import com.example.ui.components.FallbackDirectoryBanner
+import com.example.ui.components.LogoAttributionFooter
 import com.example.ui.components.MarketAssetRow
 import com.example.ui.theme.AccentBlue
 import com.example.ui.theme.AccentCyan
@@ -492,6 +493,7 @@ fun MarketsScreen(
                     }
                 }
             }
+            item { LogoAttributionFooter() }
         }
     }
 

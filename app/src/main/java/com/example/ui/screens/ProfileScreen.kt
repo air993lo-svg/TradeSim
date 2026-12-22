@@ -59,10 +59,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.AlertStatus
+import com.example.model.AssetCategory
 import com.example.model.CustomWatchlist
 import com.example.model.DirectorySyncInfo
 import com.example.model.PortfolioMetrics
 import com.example.model.PriceAlert
+import com.example.ui.components.AssetLogoAvatar
+import com.example.ui.components.LogoAttributionFooter
 import com.example.ui.components.PaperSimPill
 import com.example.ui.theme.AccentBlue
 import com.example.ui.theme.AccentCyan
@@ -88,6 +91,7 @@ fun ProfileScreen(
     isSyncingDirectory: Boolean,
     customWatchlists: List<CustomWatchlist>,
     priceAlerts: List<PriceAlert>,
+    assetCategoryBySymbol: Map<String, AssetCategory> = emptyMap(),
     notificationsEnabled: Boolean,
     providers: List<Pair<String, String>>,
     isResetting: Boolean,
@@ -375,6 +379,12 @@ fun ProfileScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            AssetLogoAvatar(
+                                symbol = alert.symbol,
+                                category = assetCategoryBySymbol[alert.symbol.uppercase()] ?: AssetCategory.STOCK,
+                                size = 32.dp
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     "${alert.symbol} ${alert.condition} ${Formatters.formatPrice(alert.targetPrice)}",
@@ -546,6 +556,7 @@ fun ProfileScreen(
             }
         }
 
+        item { LogoAttributionFooter() }
         item { Spacer(modifier = Modifier.height(8.dp)) }
     }
 }
