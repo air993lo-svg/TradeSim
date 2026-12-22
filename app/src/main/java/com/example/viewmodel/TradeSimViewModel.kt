@@ -254,9 +254,18 @@ class TradeSimViewModel(
 
     init {
         viewModelScope.launch {
+            var restoredInitialPrefs = false
             preferencesDataStore.settingsFlow.collect { settings ->
                 _notificationsEnabled.value = settings.notificationsEnabled &&
                     NotificationHelper.hasNotificationPermission(appContext)
+                if (!restoredInitialPrefs) {
+                    restoredInitialPrefs = true
+                    _tradeSymbol.value = settings.lastTradeSymbol
+                    _chartState.value = _chartState.value.copy(
+                        chartType = settings.preferredChartType,
+                        timeframe = settings.preferredTimeframe
+                    )
+                }
             }
         }
         viewModelScope.launch {

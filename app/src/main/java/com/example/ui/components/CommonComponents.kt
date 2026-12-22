@@ -309,7 +309,7 @@ fun AssetLogoAvatar(
     val borderColor = if (isLogoLoaded) HairlineBorder.copy(alpha = 0.45f) else tint.copy(alpha = 0.36f)
     val logoInnerPadding = (size * 0.14f).coerceIn(3.dp, 6.dp)
     val initialFontSp = (size.value * 0.42f).coerceIn(11f, 19f)
-    val showEtfBadge = category == AssetCategory.ETF && !isLogoLoaded && size >= 28.dp
+    val showEtfBadge = category == AssetCategory.ETF && size >= 28.dp
 
     Box(
         modifier = modifier
